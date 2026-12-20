@@ -1,571 +1,569 @@
 package com.example.dysync
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
-import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
-import android.net.http.SslError
 import android.os.Bundle
 import android.os.Environment
-import android.util.Log
-import android.view.ContextMenu
-import android.view.Menu
-import android.view.MenuItem
+import android.os.Handler
+import android.os.Looper
 import android.view.View
-import android.webkit.CookieManager
-import android.webkit.DownloadListener
-import android.webkit.PermissionRequest
-import android.webkit.SslErrorHandler
-import android.webkit.URLUtil
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.ProxyConfig as WebkitProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
-import com.example.dysync.databinding.ActivityMainBinding
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
+import com.google.android.material.tabs.TabLayout
+import kotlin.random.Random
 
-class MainActivity : AppCompatActivity() {
+/**
+ * 原生竖屏播放页（抖音式信息流）。
+ * 数据走抖小云 API（/api/video/feed），播放走 /api/video/play/{id}，
+ * 不再套 WebView；WebView 管理页在设置里进入（WebActivity）。
+ */
+class MainActivity : AppCompatActivity(), FeedActions {
 
-    private lateinit var binding: ActivityMainBinding
-    private var proxyConfig: ProxyUtils.ProxyConfig = ProxyUtils.ProxyConfig()
-    private var targetUrl: String = ProxyUtils.DEFAULT_TARGET_URL
-    /** 本次启动由 Intent（Scheme 唤起等）指定的地址，优先于设置里的目标地址。 */
-    private var sessionTargetUrl: String? = null
-    private var lastUrl: String = ""
-    private var failingUrl: String? = null
+    private data class Category(val label: String, val type: String?)
 
-    private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingPermissionRequest: PermissionRequest? = null
-    private var customView: View? = null
-    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private val categories = listOf(
+        Category("全部", null),
+        Category("喜欢", "favorite"),
+        Category("收藏", "collect"),
+        Category("关注", "follow"),
+        Category("合集", "mix"),
+        Category("短剧", "series")
+    )
 
-    companion object {
-        const val EXTRA_TARGET_URL = "extra_target_url"
-        private const val TAG = "MainActivity"
+    private lateinit var api: ApiClient
+    private lateinit var pager: ViewPager2
+    private lateinit var adapter: FeedAdapter
+    private lateinit var tabs: TabLayout
+    private lateinit var feedTitle: TextView
+    private lateinit var stateContainer: View
+    private lateinit var stateProgress: ProgressBar
+    private lateinit var stateMessage: TextView
+    private lateinit var stateRetry: Button
+
+    // 当前筛选条件
+    private var currentType: String? = null
+    private var currentAuthorId: String? = null
+    private var currentAuthorName: String? = null
+    private var currentKeyword: String? = null
+    private var seed: Int = Random.nextInt()
+    private var nextPage = 1
+    private var total = 0
+    private var loading = false
+    private var loadGeneration = 0
+
+    // 播放器：两个实例轮换，当前播放 + 下一条预加载
+    private var players = mutableListOf<ExoPlayer>()
+    private var currentPlayerIndex = 0
+    private val playerItemIds = mutableMapOf<ExoPlayer, String>()
+    private var currentPosition = -1
+    private var userPaused = false
+    private var speedIndex = 0
+    private val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+    private var muted = false
+    private var longPressBoost = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            updateProgress()
+            handler.postDelayed(this, 250)
+        }
     }
 
-    private val fileChooserLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val callback = filePathCallback
-            filePathCallback = null
-            if (callback == null) return@registerForActivityResult
-            val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-            callback.onReceiveValue(uris)
-        }
-
-    private val webPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-            val request = pendingPermissionRequest
-            pendingPermissionRequest = null
-            if (request == null) return@registerForActivityResult
-            if (grants.values.all { it }) {
-                request.grant(request.resources)
-            } else {
-                request.deny()
-                Toast.makeText(this, "未授予相机/麦克风权限，网页无法使用", Toast.LENGTH_LONG).show()
-            }
-        }
+    private val currentPlayer: ExoPlayer get() = players[currentPlayerIndex]
+    private val preloadPlayer: ExoPlayer get() = players[1 - currentPlayerIndex]
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-
-        proxyConfig = ProxyUtils.getProxyConfig(this)
-        sessionTargetUrl = targetUrlFromIntent(intent)
-        targetUrl = sessionTargetUrl ?: proxyConfig.targetUrl
-        lastUrl = targetUrl
-
-        setupToolbar()
-        setupWebView()
-        setupSwipeRefresh()
-        setupErrorView()
-        setupBackPressed()
-
-        val restored = savedInstanceState?.let { binding.webView.restoreState(it) }
-        applyProxyConfig(proxyConfig) {
-            if (restored == null) loadUrl(targetUrl)
+        handleSchemeIntent(intent)?.let { return }
+        if (SessionStore.token(this) == null) {
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+            return
         }
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.BLACK
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContentView(R.layout.activity_feed)
+
+        api = ApiClient(this)
+        pager = findViewById(R.id.feedPager)
+        tabs = findViewById(R.id.categoryTabs)
+        feedTitle = findViewById(R.id.feedTitle)
+        stateContainer = findViewById(R.id.stateContainer)
+        stateProgress = findViewById(R.id.stateProgress)
+        stateMessage = findViewById(R.id.stateMessage)
+        stateRetry = findViewById(R.id.stateRetry)
+
+        adapter = FeedAdapter(api, this)
+        pager.orientation = ViewPager2.ORIENTATION_VERTICAL
+        pager.offscreenPageLimit = 1
+        pager.adapter = adapter
+        pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                playAt(position)
+                if (position >= adapter.size() - 5) loadNextPage()
+            }
+        })
+
+        categories.forEach { tabs.addTab(tabs.newTab().setText(it.label)) }
+        tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) {
+                currentType = categories[tab.position].type
+                currentAuthorId = null
+                currentAuthorName = null
+                currentKeyword = null
+                reloadFeed()
+            }
+            override fun onTabUnselected(tab: TabLayout.Tab) {}
+            override fun onTabReselected(tab: TabLayout.Tab) {
+                seed = Random.nextInt()
+                reloadFeed()
+            }
+        })
+
+        findViewById<View>(R.id.searchButton).setOnClickListener { showSearchDialog() }
+        findViewById<View>(R.id.authorsButton).setOnClickListener {
+            startActivity(Intent(this, AuthorsActivity::class.java))
+        }
+        findViewById<View>(R.id.refreshButton).setOnClickListener {
+            seed = Random.nextInt()
+            reloadFeed()
+            Toast.makeText(this, "换一批", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<View>(R.id.settingsButton).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+        stateRetry.setOnClickListener { reloadFeed() }
+
+        // 从博主页点进来的作者信息流
+        intent.getStringExtra(EXTRA_AUTHOR_ID)?.let { authorId ->
+            currentAuthorId = authorId
+            currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
+        }
+
+        initPlayers()
+        loadSummary()
+        reloadFeed()
+        setupBackPressed()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val url = targetUrlFromIntent(intent) ?: return
-        sessionTargetUrl = url
-        targetUrl = url
-        loadUrl(url)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        binding.webView.onResume()
-        // 从设置页返回时重新读取配置；有变化才重新应用代理并加载，
-        // 这样改目标地址/代理开关能立刻生效。
-        val newConfig = ProxyUtils.getProxyConfig(this)
-        if (newConfig != proxyConfig) {
-            proxyConfig = newConfig
-            targetUrl = sessionTargetUrl ?: newConfig.targetUrl
-            applyProxyConfig(newConfig) { loadUrl(targetUrl) }
+        if (handleSchemeIntent(intent) != null) return
+        intent.getStringExtra(EXTRA_AUTHOR_ID)?.let { authorId ->
+            currentAuthorId = authorId
+            currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
+            currentKeyword = null
+            reloadFeed()
         }
     }
 
-    override fun onPause() {
-        binding.webView.onPause()
-        super.onPause()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        binding.webView.saveState(outState)
-    }
-
-    override fun onDestroy() {
-        binding.webView.apply {
-            stopLoading()
-            webChromeClient = null
-            webViewClient = WebViewClient()
-            destroy()
+    /** dysync:// 唤起：带路径的打开 Web 管理页，只带主机则更新服务器地址进播放页。 */
+    private fun handleSchemeIntent(intent: Intent?): Unit? {
+        val data = intent?.data ?: return null
+        val http = ProxyUtils.dysyncUriToHttp(data.toString()) ?: return null
+        val uri = Uri.parse(http)
+        val origin = "${uri.scheme}://${uri.authority}"
+        if (origin != SessionStore.baseUrl(this)) {
+            SessionStore.saveBaseUrl(this, origin)
+            SessionStore.clearSession(this)
         }
-        super.onDestroy()
-    }
-
-    private fun targetUrlFromIntent(intent: Intent?): String? {
-        intent ?: return null
-        intent.getStringExtra(EXTRA_TARGET_URL)?.let {
-            return ProxyUtils.dysyncUriToHttp(it) ?: ProxyUtils.normalizeTargetUrl(it)
-        }
-        return intent.data?.toString()?.let { ProxyUtils.dysyncUriToHttp(it) }
-    }
-
-    /**
-     * 通过 ProxyController 把 HTTP 代理应用到整个 WebView。
-     * 旧实现用 shouldInterceptRequest 手动转发同源请求：拿不到 POST
-     * body/请求头/Cookie、每个请求发两遍、响应全量读进内存，登录、
-     * 上传、视频流都会坏。ProxyController 是官方做法，全部请求
-     * （含 WebSocket）统一走代理。
-     */
-    private fun applyProxyConfig(config: ProxyUtils.ProxyConfig, onDone: () -> Unit) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            if (config.enabled) {
-                Toast.makeText(this, "当前设备 WebView 不支持代理，将直连", Toast.LENGTH_LONG).show()
-            }
-            onDone()
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(this)
-        val controller = ProxyController.getInstance()
-        if (config.isUsable) {
-            val webkitConfig = WebkitProxyConfig.Builder()
-                .addProxyRule("${config.host}:${config.port}")
-                .addBypassRule("localhost")
-                .build()
-            controller.setProxyOverride(webkitConfig, executor) {
-                Log.d(TAG, "Proxy applied: ${config.host}:${config.port}")
-                onDone()
-            }
-        } else {
-            if (config.enabled) {
-                Toast.makeText(this, "代理地址或端口不合法，将直连", Toast.LENGTH_LONG).show()
-            }
-            controller.clearProxyOverride(executor) { onDone() }
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        val webView = binding.webView
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            @Suppress("DEPRECATION")
-            databaseEnabled = true
-            loadWithOverviewMode = true
-            useWideViewPort = true
-            setSupportZoom(true)
-            builtInZoomControls = true
-            displayZoomControls = false
-            // NAS 多为局域网 HTTP；混合内容用兼容模式而不是无条件全放行
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            mediaPlaybackRequiresUserGesture = false
-            userAgentString += " DysyncApp/1.1"
-            cacheMode = WebSettings.LOAD_DEFAULT
-            allowFileAccess = false
-            allowContentAccess = true
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
-        }
-        registerForContextMenu(webView)
-
-        webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView,
-                request: WebResourceRequest
-            ): Boolean {
-                val url = request.url.toString()
-                val scheme = request.url.scheme?.lowercase()
-                return when (scheme) {
-                    "http", "https" -> {
-                        if (ProxyUtils.isSameHost(url, targetUrl)) {
-                            lastUrl = url
-                            false
-                        } else {
-                            openExternal(Uri.parse(url))
-                            true
-                        }
-                    }
-                    "about", "data", "blob", "javascript" -> false
-                    // tel: / mailto: / intent: 等交给系统处理
-                    else -> {
-                        openExternal(Uri.parse(url))
-                        true
-                    }
-                }
-            }
-
-            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                binding.swipeRefresh.isRefreshing = true
-                hideError()
-                lastUrl = url ?: lastUrl
-            }
-
-            override fun onPageFinished(view: WebView?, url: String?) {
-                binding.swipeRefresh.isRefreshing = false
-                lastUrl = url ?: lastUrl
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError
-            ) {
-                binding.swipeRefresh.isRefreshing = false
-                if (request?.isForMainFrame == true) {
-                    failingUrl = request.url.toString()
-                    showError(error.description.toString())
-                }
-            }
-
-            override fun onReceivedHttpError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                errorResponse: WebResourceResponse?
-            ) {
-                if (request?.isForMainFrame == true &&
-                    (errorResponse?.statusCode == 401 || errorResponse?.statusCode == 403)
-                ) {
-                    Toast.makeText(this@MainActivity, "登录已过期，请重新登录", Toast.LENGTH_LONG).show()
-                }
-            }
-
-            override fun onReceivedSslError(
-                view: WebView?,
-                handler: SslErrorHandler?,
-                error: SslError?
-            ) {
-                // NAS 常用自签名证书：只对目标主机弹框让用户决定，其余直接取消。
-                val url = error?.url ?: ""
-                if (!ProxyUtils.isSameHost(url, targetUrl)) {
-                    handler?.cancel()
-                    return
-                }
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("证书不受信任")
-                    .setMessage("目标服务的 HTTPS 证书无法验证（自签名证书常见）。\n$url\n\n确定要继续访问吗？")
-                    .setPositiveButton("继续") { _, _ -> handler?.proceed() }
-                    .setNegativeButton("取消") { _, _ -> handler?.cancel() }
-                    .setOnCancelListener { handler?.cancel() }
-                    .show()
-            }
-        }
-
-        webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            startDownload(url, userAgent, contentDisposition, mimeType)
-        })
-
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                binding.progressBar.progress = newProgress
-                binding.progressBar.visibility =
-                    if (newProgress == 100) View.GONE else View.VISIBLE
-            }
-
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                if (!title.isNullOrBlank()) supportActionBar?.title = title
-            }
-
-            override fun onShowFileChooser(
-                webView: WebView?,
-                filePathCallback: ValueCallback<Array<Uri>>?,
-                fileChooserParams: FileChooserParams?
-            ): Boolean {
-                // 网页里的 <input type="file">（上传视频/文件）靠这个回调，
-                // 不实现就点了没反应。
-                this@MainActivity.filePathCallback?.onReceiveValue(null)
-                this@MainActivity.filePathCallback = filePathCallback
-                val intent = fileChooserParams?.createIntent()
-                    ?: Intent(Intent.ACTION_GET_CONTENT).apply { type = "*/*" }
-                return try {
-                    fileChooserLauncher.launch(intent)
-                    true
-                } catch (e: ActivityNotFoundException) {
-                    this@MainActivity.filePathCallback = null
-                    Toast.makeText(this@MainActivity, "没有可用的文件选择器", Toast.LENGTH_LONG).show()
-                    false
-                }
-            }
-
-            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                // HTML5 视频全屏
-                if (customView != null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                customView = view
-                customViewCallback = callback
-                binding.fullscreenContainer.addView(view)
-                binding.fullscreenContainer.visibility = View.VISIBLE
-                WindowCompat.getInsetsController(window, window.decorView)
-                    .hide(WindowInsetsCompat.Type.systemBars())
-            }
-
-            override fun onHideCustomView() {
-                hideCustomView()
-            }
-
-            override fun onPermissionRequest(request: PermissionRequest?) {
-                request ?: return
-                // 只给目标主机、且只给相机/麦克风，并先走系统运行时权限。
-                val origin = request.origin?.toString() ?: ""
-                val wanted = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
-                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
-                }
-                if (!ProxyUtils.isSameHost(origin, targetUrl) || wanted.isEmpty()) {
-                    request.deny()
-                    return
-                }
-                val androidPerms = wanted.map {
-                    if (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE) {
-                        Manifest.permission.CAMERA
-                    } else {
-                        Manifest.permission.RECORD_AUDIO
-                    }
-                }.filter {
-                    ContextCompat.checkSelfPermission(this@MainActivity, it) !=
-                        PackageManager.PERMISSION_GRANTED
-                }
-                if (androidPerms.isEmpty()) {
-                    request.grant(wanted.toTypedArray())
-                } else {
-                    pendingPermissionRequest = request
-                    webPermissionLauncher.launch(androidPerms.toTypedArray())
-                }
-            }
-        }
-    }
-
-    private fun hideCustomView() {
-        val view = customView ?: return
-        binding.fullscreenContainer.removeView(view)
-        binding.fullscreenContainer.visibility = View.GONE
-        customView = null
-        customViewCallback?.onCustomViewHidden()
-        customViewCallback = null
-        WindowCompat.getInsetsController(window, window.decorView)
-            .show(WindowInsetsCompat.Type.systemBars())
-    }
-
-    private fun startDownload(
-        url: String,
-        userAgent: String,
-        contentDisposition: String?,
-        mimeType: String?
-    ) {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
-            Toast.makeText(this, "该类型下载（blob/data）暂不支持，请在浏览器中打开", Toast.LENGTH_LONG).show()
-            return
-        }
-        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-        val request = DownloadManager.Request(Uri.parse(url)).apply {
-            setMimeType(mimeType)
-            addRequestHeader("User-Agent", userAgent)
-            // 带上登录 Cookie，否则需要登录的 NAS 下载下来的是登录页
-            CookieManager.getInstance().getCookie(url)?.let {
-                addRequestHeader("Cookie", it)
-            }
-            setTitle(fileName)
-            setDescription("来自抖小云")
-            setNotificationVisibility(
-                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+        val path = uri.path.orEmpty()
+        if (path.isNotEmpty() && path != "/") {
+            startActivity(
+                Intent(this, WebActivity::class.java)
+                    .putExtra(WebActivity.EXTRA_TARGET_URL, http)
             )
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            finish()
+            return Unit
         }
-        val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-        dm.enqueue(request)
-        Toast.makeText(
-            this,
-            if (proxyConfig.isUsable) "开始下载（系统下载不走代理，外网可能失败）" else "开始下载…",
-            Toast.LENGTH_SHORT
-        ).show()
-    }
-
-    private fun openExternal(uri: Uri) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, "没有应用可以打开该链接", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun setupToolbar() {
-        setSupportActionBar(binding.toolbar)
-        supportActionBar?.setDisplayShowTitleEnabled(true)
-    }
-
-    private fun setupSwipeRefresh() {
-        binding.swipeRefresh.setOnRefreshListener { binding.webView.reload() }
-        // 页面内部可滚动时不要误触下拉刷新
-        binding.swipeRefresh.setOnChildScrollUpCallback { _, _ ->
-            binding.webView.canScrollVertically(-1)
-        }
-        binding.swipeRefresh.setColorSchemeResources(
-            android.R.color.holo_blue_bright,
-            android.R.color.holo_green_light,
-            android.R.color.holo_orange_light,
-            android.R.color.holo_red_light
-        )
-    }
-
-    private fun setupErrorView() {
-        binding.errorRetry.setOnClickListener {
-            hideError()
-            loadUrl(failingUrl ?: targetUrl)
-        }
-        binding.errorSettings.setOnClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
-        }
-    }
-
-    private fun showError(msg: String) {
-        binding.errorMessage.text = buildString {
-            append(msg)
-            append("\n\n请检查：\n")
-            append("• NAS 是否在线\n")
-            append("• 目标地址是否正确：$targetUrl\n")
-            append(
-                "• 代理是否可用：" +
-                    if (proxyConfig.enabled) "${proxyConfig.host}:${proxyConfig.port}" else "未启用"
-            )
-            append("\n• 是否与 NAS 同一局域网，或已配置穿透/代理")
-        }
-        binding.errorContainer.visibility = View.VISIBLE
-    }
-
-    private fun hideError() {
-        binding.errorContainer.visibility = View.GONE
+        return null
     }
 
     private fun setupBackPressed() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when {
-                    customView != null -> hideCustomView()
-                    binding.webView.canGoBack() -> binding.webView.goBack()
-                    else -> {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    }
+                if (currentAuthorId != null || currentKeyword != null) {
+                    currentAuthorId = null
+                    currentAuthorName = null
+                    currentKeyword = null
+                    reloadFeed()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
                 }
             }
         })
     }
 
-    private fun loadUrl(url: String) {
-        hideError()
-        binding.webView.loadUrl(url)
+    // ---------- 数据加载 ----------
+
+    private fun currentOrder(): String =
+        if (currentType == null && currentAuthorId == null && currentKeyword == null) "random" else "latest"
+
+    private fun reloadFeed() {
+        loadGeneration++
+        nextPage = 1
+        total = 0
+        currentPosition = -1
+        updateFeedTitle()
+        showState(loading = true, message = "加载中…")
+        loadPage(generation = loadGeneration, replace = true)
     }
 
-    override fun onCreateContextMenu(
-        menu: ContextMenu?,
-        v: View?,
-        menuInfo: ContextMenu.ContextMenuInfo?
-    ) {
-        super.onCreateContextMenu(menu, v, menuInfo)
-        val hitTest = binding.webView.hitTestResult
-        val extra = hitTest.extra ?: return
-        val isLink = hitTest.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-            hitTest.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
-            hitTest.type == WebView.HitTestResult.ANCHOR_TYPE ||
-            hitTest.type == WebView.HitTestResult.IMAGE_TYPE
-        if (!isLink) return
-        menu?.setHeaderTitle(extra)
-        menu?.add(0, 1, 0, "复制链接")?.setOnMenuItemClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("url", extra))
-            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
-            true
-        }
-        menu?.add(0, 2, 0, "在浏览器打开")?.setOnMenuItemClickListener {
-            openExternal(Uri.parse(extra))
-            true
-        }
-        menu?.add(0, 3, 0, "分享链接")?.setOnMenuItemClickListener {
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, extra)
+    private fun loadNextPage() {
+        if (loading) return
+        if (total > 0 && adapter.size() >= total) return
+        loadPage(generation = loadGeneration, replace = false)
+    }
+
+    private fun loadPage(generation: Int, replace: Boolean) {
+        loading = true
+        val page = nextPage
+        api.feed(
+            type = currentType, authorId = currentAuthorId, keyword = currentKeyword,
+            order = currentOrder(), seed = seed, pageIndex = page
+        ) { result ->
+            runOnUiThread {
+                if (generation != loadGeneration) return@runOnUiThread
+                loading = false
+                result.onSuccess { feedPage ->
+                    total = feedPage.total
+                    nextPage = page + 1
+                    if (replace) {
+                        adapter.setItems(feedPage.items)
+                        if (feedPage.items.isEmpty()) {
+                            showState(loading = false, message = "这里还没有视频\n先去管理页同步一些抖音视频吧", retry = true)
+                        } else {
+                            hideState()
+                            pager.setCurrentItem(0, false)
+                            playAt(0)
+                        }
+                    } else {
+                        adapter.appendItems(feedPage.items)
+                    }
+                }.onFailure { e -> handleApiError(e, replace) }
             }
-            startActivity(Intent.createChooser(send, "分享链接"))
-            true
         }
     }
 
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.main_menu, menu)
-        return true
+    private fun loadSummary() {
+        api.summary { result ->
+            runOnUiThread {
+                result.onSuccess { s ->
+                    val counts = listOf(s.total, s.favorite, s.collect, s.follow, s.mix, s.series)
+                    categories.forEachIndexed { i, cat ->
+                        tabs.getTabAt(i)?.text = "${cat.label} ${counts[i]}"
+                    }
+                }
+            }
+        }
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        return when (item.itemId) {
-            R.id.action_refresh -> {
-                binding.webView.reload()
-                true
-            }
-            R.id.action_home -> {
-                loadUrl(targetUrl)
-                true
-            }
-            R.id.action_open_browser -> {
-                openExternal(Uri.parse(lastUrl.ifBlank { targetUrl }))
-                true
-            }
-            R.id.action_settings -> {
-                startActivity(Intent(this, SettingsActivity::class.java))
-                true
-            }
-            else -> super.onOptionsItemSelected(item)
+    private fun handleApiError(e: Throwable, replace: Boolean) {
+        if ((e as? ApiException)?.unauthorized == true) {
+            SessionStore.clearSession(this)
+            Toast.makeText(this, "登录已过期，请重新登录", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+            return
         }
+        val msg = e.message ?: "加载失败"
+        if (replace) {
+            showState(loading = false, message = "$msg\n\n服务器：${api.baseUrl}", retry = true)
+        } else {
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun updateFeedTitle() {
+        val title = when {
+            currentAuthorId != null -> "@${currentAuthorName ?: "博主"} 的视频"
+            currentKeyword != null -> "搜索：$currentKeyword"
+            else -> null
+        }
+        feedTitle.text = title
+        feedTitle.visibility = if (title == null) View.GONE else View.VISIBLE
+    }
+
+    private fun showState(loading: Boolean, message: String, retry: Boolean = false) {
+        stateContainer.visibility = View.VISIBLE
+        stateProgress.visibility = if (loading) View.VISIBLE else View.GONE
+        stateMessage.text = message
+        stateRetry.visibility = if (retry) View.VISIBLE else View.GONE
+    }
+
+    private fun hideState() {
+        stateContainer.visibility = View.GONE
+    }
+
+    private fun showSearchDialog() {
+        val input = EditText(this).apply {
+            hint = "按标题或博主搜索"
+            setText(currentKeyword.orEmpty())
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("搜索视频")
+            .setView(input)
+            .setPositiveButton("搜索") { _, _ ->
+                val keyword = input.text.toString().trim()
+                currentKeyword = keyword.ifBlank { null }
+                currentAuthorId = null
+                currentAuthorName = null
+                reloadFeed()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    // ---------- 播放器 ----------
+
+    private fun initPlayers() {
+        val dataSourceFactory = OkHttpDataSource.Factory(api.httpClient)
+            .setUserAgent("DysyncApp/2.0")
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
+            .build()
+        players = (0..1).map {
+            ExoPlayer.Builder(this)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setLoadControl(loadControl)
+                .build()
+                .apply {
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    addListener(playerListener(this))
+                }
+        }.toMutableList()
+    }
+
+    private fun playerListener(player: ExoPlayer) = object : Player.Listener {
+        override fun onRenderedFirstFrame() {
+            if (player == currentPlayer) currentHolder()?.hideCover()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (player != currentPlayer) return
+            // 竖屏视频铺满裁切（抖音式），横屏视频完整显示不裁切
+            currentHolder()?.playerView?.resizeMode =
+                if (videoSize.width > videoSize.height) {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (player == currentPlayer) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "播放失败：${error.errorCodeName}，下滑换一条试试",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun currentHolder(): FeedAdapter.FeedViewHolder? {
+        if (currentPosition < 0) return null
+        val recycler = pager.getChildAt(0) as? RecyclerView ?: return null
+        return recycler.findViewHolderForAdapterPosition(currentPosition)
+            as? FeedAdapter.FeedViewHolder
+    }
+
+    private fun playAt(position: Int) {
+        val item = adapter.itemAt(position) ?: return
+        if (position == currentPosition && playerItemIds[currentPlayer] == item.id) {
+            attachPlayerToHolder(position)
+            return
+        }
+        currentPosition = position
+        userPaused = false
+
+        // 预加载的正好是这一条就直接切换，避免重新缓冲
+        if (playerItemIds[preloadPlayer] == item.id) {
+            currentPlayer.pause()
+            currentPlayerIndex = 1 - currentPlayerIndex
+        } else {
+            currentPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(item.id)))
+            playerItemIds[currentPlayer] = item.id
+            currentPlayer.prepare()
+        }
+        applyPlaybackSettings(currentPlayer)
+        attachPlayerToHolder(position)
+        currentPlayer.playWhenReady = true
+        currentPlayer.play()
+
+        // 预加载下一条
+        adapter.itemAt(position + 1)?.let { next ->
+            if (playerItemIds[preloadPlayer] != next.id) {
+                preloadPlayer.pause()
+                preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next.id)))
+                playerItemIds[preloadPlayer] = next.id
+                preloadPlayer.volume = 0f
+                preloadPlayer.playWhenReady = false
+                preloadPlayer.prepare()
+            }
+        }
+    }
+
+    private fun attachPlayerToHolder(position: Int) {
+        // ViewHolder 可能还没布局好，post 到下一帧再挂
+        pager.post {
+            if (position != currentPosition) return@post
+            val holder = currentHolder() ?: return@post
+            if (holder.playerView.player !== currentPlayer) {
+                holder.playerView.player = currentPlayer
+            }
+            holder.speedButton.text = "${speeds[speedIndex]}x"
+            holder.muteButton.setImageResource(
+                if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume
+            )
+            holder.centerPlayIcon.visibility = if (userPaused) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun applyPlaybackSettings(player: ExoPlayer) {
+        player.setPlaybackSpeed(if (longPressBoost) 2.0f else speeds[speedIndex])
+        player.volume = if (muted) 0f else 1f
+    }
+
+    private fun updateProgress() {
+        val holder = currentHolder() ?: return
+        val duration = currentPlayer.duration
+        if (duration > 0) {
+            val pos = currentPlayer.currentPosition
+            if (!holder.progressBar.isPressed) {
+                holder.progressBar.progress = (pos * 1000 / duration).toInt()
+            }
+            holder.timeText.text = "${formatTime(pos)} / ${formatTime(duration)}"
+        }
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalSec = (ms / 1000).coerceAtLeast(0)
+        return "%d:%02d".format(totalSec / 60, totalSec % 60)
+    }
+
+    // ---------- FeedActions ----------
+
+    override fun onTogglePlay() {
+        if (currentPlayer.isPlaying) {
+            currentPlayer.pause()
+            userPaused = true
+        } else {
+            currentPlayer.play()
+            userPaused = false
+        }
+        currentHolder()?.centerPlayIcon?.visibility =
+            if (userPaused) View.VISIBLE else View.GONE
+    }
+
+    override fun onAuthorClick(item: FeedItem) {
+        if (item.authorId.isBlank() || item.authorId == currentAuthorId) return
+        currentAuthorId = item.authorId
+        currentAuthorName = item.author
+        currentKeyword = null
+        reloadFeed()
+    }
+
+    override fun onDownload(item: FeedItem) {
+        val fileName = "dysync-${item.id}.mp4"
+        val request = DownloadManager.Request(Uri.parse(api.playUrl(item.id))).apply {
+            setTitle(item.title.ifBlank { fileName })
+            setDescription("来自抖小云 · @${item.author}")
+            setMimeType("video/mp4")
+            setNotificationVisibility(
+                DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+            )
+            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+        }
+        (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+        Toast.makeText(this, "开始下载到 Download 文件夹", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onSpeedClick() {
+        speedIndex = (speedIndex + 1) % speeds.size
+        applyPlaybackSettings(currentPlayer)
+        currentHolder()?.speedButton?.text = "${speeds[speedIndex]}x"
+    }
+
+    override fun onMuteClick() {
+        muted = !muted
+        applyPlaybackSettings(currentPlayer)
+        currentHolder()?.muteButton?.setImageResource(
+            if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume
+        )
+    }
+
+    override fun onSeek(fraction: Float) {
+        val duration = currentPlayer.duration
+        if (duration > 0) currentPlayer.seekTo((duration * fraction).toLong())
+    }
+
+    override fun onLongPressSpeed(start: Boolean) {
+        if (longPressBoost == start) return
+        longPressBoost = start
+        applyPlaybackSettings(currentPlayer)
+        if (start) Toast.makeText(this, "2.0x", Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------- 生命周期 ----------
+
+    override fun onResume() {
+        super.onResume()
+        if (::api.isInitialized && api.baseUrl != SessionStore.baseUrl(this)) {
+            // 设置里改了服务器地址，重启播放页重新登录校验
+            recreate()
+            return
+        }
+        if (players.isNotEmpty() && !userPaused && currentPosition >= 0) {
+            currentPlayer.play()
+        }
+        handler.post(progressRunnable)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(progressRunnable)
+        if (players.isNotEmpty()) currentPlayer.pause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(progressRunnable)
+        players.forEach { it.release() }
+        players.clear()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_AUTHOR_ID = "extra_author_id"
+        const val EXTRA_AUTHOR_NAME = "extra_author_name"
     }
 }

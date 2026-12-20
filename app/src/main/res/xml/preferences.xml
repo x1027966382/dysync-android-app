@@ -8,8 +8,8 @@
 
         <EditTextPreference
             android:key="target_url"
-            android:title="目标地址 (NAS Web UI)"
-            android:summary="抖小云 Web 界面地址"
+            android:title="服务器地址"
+            android:summary="抖小云服务地址，播放与管理共用"
             android:dialogTitle="输入目标地址"
             android:inputType="textUri"
             android:defaultValue="http://192.168.5.9:10101"
@@ -45,6 +45,28 @@
             android:key="pref_test_connection"
             android:title="测试连接"
             android:summary="按当前目标地址与代理设置实际连一次" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:title="👤 账号与管理"
+        app:key="cat_account">
+
+        <Preference
+            android:key="pref_account"
+            android:title="当前账号"
+            android:summary="—"
+            android:selectable="false" />
+
+        <Preference
+            android:key="pref_open_web"
+            android:title="打开 Web 管理页"
+            android:summary="同步配置、账号管理等低频功能在网页里操作" />
+
+        <Preference
+            android:key="pref_logout"
+            android:title="退出登录"
+            android:summary="清除保存的登录 token" />
 
     </PreferenceCategory>
 

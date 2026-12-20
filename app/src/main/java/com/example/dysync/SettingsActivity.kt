@@ -86,6 +86,24 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
 
+        findPreference<Preference>("pref_account")?.summary =
+            SessionStore.userName(requireContext())?.let { "$it（${SessionStore.baseUrl(requireContext())}）" }
+                ?: "未登录"
+
+        findPreference<Preference>("pref_open_web")?.setOnPreferenceClickListener {
+            startActivity(Intent(requireContext(), WebActivity::class.java))
+            true
+        }
+
+        findPreference<Preference>("pref_logout")?.setOnPreferenceClickListener {
+            SessionStore.clearSession(requireContext())
+            toast("已退出登录")
+            val intent = Intent(requireContext(), LoginActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        }
+
         findPreference<Preference>("pref_clear_data")?.setOnPreferenceClickListener {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()

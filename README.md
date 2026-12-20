@@ -1,41 +1,47 @@
 # DysyncApp — 抖小云 Android 客户端
 
-一个基于 WebView 的 Android 应用，用于在手机上访问局域网内的抖小云（NAS）服务。支持代理穿透，可在外部网络环境下使用。
+原生竖屏播放器：直接调抖小云（dysync.net）服务端 API 获取视频数据，像刷抖音一样上下滑播放同步到 NAS 的抖音视频。不再是 WebView 套壳；Web 界面保留为「管理页」，处理同步配置等低频功能。
 
 ## 功能特性
 
-- **WebView 内嵌浏览** — 在应用内直接加载抖小云 Web 界面，支持文件上传（网页里的文件选择）、HTML5 视频全屏、标题同步
-- **代理穿透** — 通过 WebView 官方 ProxyController 走 HTTP 代理访问局域网服务，POST/Cookie/流媒体/WebSocket 全部走代理
-- **下拉刷新** — 内置 SwipeRefresh 下拉刷新（页面内部滚动时不误触）
-- **长按链接菜单** — 长按链接/图片可复制链接、在浏览器打开、分享
-- **下载管理** — 网页中的下载请求调用系统 DownloadManager，并带上登录 Cookie（系统下载不走代理，见已知限制）
-- **Scheme 唤起** — `dysync://192.168.5.9:10101/path` 唤起并打开对应地址（`dysyncs://` 对应 https）
-- **设置页** — 配置代理开关、代理地址、目标 URL，带输入校验、连接测试、清除登录状态
-- **自签名证书** — 目标服务 HTTPS 证书不受信任时弹框让用户决定是否继续
+- **抖音式信息流** — 全屏竖屏播放，上下滑切换，自动连播（单条循环），下一条预加载
+- **分类页签** — 全部（随机刷）/ 喜欢 / 收藏 / 关注 / 合集 / 短剧，页签带各分类视频数
+- **博主** — 博主网格列表，点进某位博主只刷他的视频；播放页点头像/作者名同样直达
+- **搜索** — 按标题或博主关键词搜索
+- **播放控制** — 单击暂停/播放、长按 2 倍速、倍速切换（1.0/1.25/1.5/2.0）、静音、底部进度条拖动、时间显示；竖屏视频铺满裁切，横屏视频完整显示
+- **下载** — 一键下载当前视频到系统 Download 文件夹
+- **原生登录** — 服务器地址 + 账号密码登录（默认账号 douyin），token 本地保存，过期自动回登录页
+- **代理穿透** — API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置，外网也能刷
+- **Web 管理页** — 设置里进入，同步配置/账号管理等在网页操作（文件上传、HTML5 全屏、长按复制链接、下载带 Cookie、自签名证书确认）
+- **Scheme 唤起** — `dysync://192.168.5.9:10101` 打开播放页；带路径的链接打开 Web 管理页对应页面
+
+## 服务端 API（dysync.net）
+
+App 使用的接口（响应信封 `{code, data, message}`，`code=0` 成功）：
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/auth/login` | 登录，返回 JWT token，后续请求带 `Authorization: Bearer <token>` |
+| `GET /api/auth/session` | 校验会话 |
+| `GET /api/video/feed?type=&authorId=&keyword=&order=latest\|publish\|random&seed=&pageIndex=&pageSize=` | 信息流分页（仅可播放 mp4） |
+| `GET /api/video/feed/summary` | 各分类数量 |
+| `GET /api/video/feed/authors` | 博主分页列表 |
+| `GET /api/video/play/{id}` | 视频流（支持 Range，匿名） |
+| `GET /api/video/cover/{id}` / `avatar/{id}` | 封面 / 头像（匿名） |
 
 ## 项目结构
 
 ```
-dysync-android-app/
-├── app/
-│   ├── src/main/
-│   │   ├── java/com/example/dysync/
-│   │   │   ├── MainActivity.kt          # 主界面、WebView 配置、下载处理
-│   │   │   ├── ProxyUtils.kt           # 代理配置、SSL 信任、Cookie 同步
-│   │   │   ├── SettingsActivity.kt     # 设置页（代理配置）
-│   │   │   └── DysyncApplication.kt   # Application 类
-│   │   ├── res/
-│   │   │   ├── mipmap-*/              # 应用图标（各分辨率）
-│   │   │   ├── xml/
-│   │   │   │   ├── backup_rules.xml    # 备份规则
-│   │   │   │   ├── data_extraction_rules.xml  # 数据提取规则
-│   │   │   │   └── network_security_config.xml
-│   │   │   └── menu/main_menu.xml      # 顶部菜单（刷新/主页/浏览器/设置）
-│   │   └── build.gradle.kts
-├── docs/BUILD.md                       # 构建指南与已知问题
-├── .github/workflows/build-apk.yml     # GitHub Actions 自动构建
-├── build.gradle.kts
-└── settings.gradle.kts
+app/src/main/java/com/example/dysync/
+├── MainActivity.kt       # 竖屏播放页（ViewPager2 + Media3 ExoPlayer 双实例预加载）
+├── FeedAdapter.kt        # 信息流条目（封面、作者、操作栏、进度条、手势）
+├── LoginActivity.kt      # 原生登录
+├── AuthorsActivity.kt    # 博主列表
+├── ApiClient.kt          # API 客户端 + JSON 解析（ApiParser 有单元测试）
+├── WebActivity.kt        # WebView 管理页
+├── SettingsActivity.kt   # 设置（服务器/代理/账号/管理入口）
+├── ProxyUtils.kt         # 代理与地址配置
+└── DysyncApplication.kt  # Application（Coil 图片与 API 共用 OkHttp/代理）
 ```
 
 ## 环境要求
@@ -68,13 +74,13 @@ app/build/outputs/apk/release/app-release.apk
 5. 安装 Gradle 8.7
 6. 准备签名密钥（优先用 Secrets 里的固定密钥，见下）
 7. 执行 `gradle assembleRelease`
-8. 上传 APK 为 GitHub Actions Artifact
+8. 上传 APK 为 GitHub Actions Artifact，并发布到 GitHub Release（标签 `v版本号-build编号`）
 
-构建成功后，在 Actions 页面的 Artifacts 区域下载 `DysyncApp-APK`。
+构建成功后，在仓库 Releases 页面下载最新 APK。
 
 ## 已知限制
 
-- **系统下载不走代理**：DownloadManager 无法配置代理。开启代理在外网使用时，网页内下载可能失败；局域网内直连下载正常。
+- **系统下载不走代理**：DownloadManager 无法配置代理。开启代理在外网使用时，下载视频可能失败；局域网内直连正常。播放本身走代理，不受影响。
 - **blob:/data: 下载不支持**：网页用 JS 生成的下载无法交给系统下载器，会有提示。
 - **CI 签名**：仓库 Secrets 未配置 `CI_KEYSTORE_BASE64` / `CI_KEYSTORE_PASSWORD` / `CI_KEY_PASSWORD` 时，CI 每次生成临时密钥签名，新 APK 无法覆盖升级旧版（签名不同），需先卸载。配置固定密钥后即可覆盖升级。
 - **本地构建需自备 Gradle**：仓库暂未包含 gradlew 脚本（只有 wrapper 配置），本地请用 Gradle 8.7 直接执行 `gradle assembleRelease`，或先运行 `gradle wrapper` 生成脚本。
