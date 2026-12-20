@@ -128,10 +128,11 @@ class FeedAdapter(
             progressBar.progress = 0
             centerPlayIcon.visibility = View.GONE
             coverImage.visibility = View.VISIBLE
-            coverImage.load(api.coverUrl(item.id)) {
+            // 旧版服务端没有 cover/avatar 接口，用实体里的远程 URL
+            coverImage.load(item.coverUrl.ifBlank { api.coverUrl(item.id) }) {
                 crossfade(true)
             }
-            avatarImage.load(api.avatarUrl(item.id)) {
+            avatarImage.load(item.avatarUrl.ifBlank { api.avatarUrl(item.id) }) {
                 transformations(CircleCropTransformation())
             }
         }

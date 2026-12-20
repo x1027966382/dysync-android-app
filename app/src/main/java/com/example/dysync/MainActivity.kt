@@ -248,7 +248,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         val page = nextPage
         api.feed(
             type = currentType, authorId = currentAuthorId, keyword = currentKeyword,
-            order = currentOrder(), seed = seed, pageIndex = page
+            order = currentOrder(), seed = seed, pageIndex = page,
+            authorName = currentAuthorName
         ) { result ->
             runOnUiThread {
                 if (generation != loadGeneration) return@runOnUiThread
