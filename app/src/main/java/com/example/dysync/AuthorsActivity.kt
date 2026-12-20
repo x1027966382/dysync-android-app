@@ -162,8 +162,11 @@ class AuthorsActivity : AppCompatActivity() {
                 item = author
                 name.text = author.name.ifBlank { "未知博主" }
                 count.text = "${author.count} 个视频"
-                if (author.sampleVideoId.isNotBlank()) {
-                    avatar.load(api.avatarUrl(author.sampleVideoId)) {
+                val avatarUrl = author.avatarUrl.ifBlank {
+                    if (author.sampleVideoId.isNotBlank()) api.avatarUrl(author.sampleVideoId) else ""
+                }
+                if (avatarUrl.isNotBlank()) {
+                    avatar.load(avatarUrl) {
                         transformations(CircleCropTransformation())
                     }
                 }

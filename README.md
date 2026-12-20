@@ -29,6 +29,8 @@ App 使用的接口（响应信封 `{code, data, message}`，`code=0` 成功）�
 | `GET /api/video/play/{id}` | 视频流（支持 Range，匿名） |
 | `GET /api/video/cover/{id}` / `avatar/{id}` | 封面 / 头像（匿名） |
 
+**旧版服务端兼容**：没有 feed 系列接口的旧版 dysync.net 也能用。App 探测到接口返回网页（SPA 回退）后自动降级：登录兼容根级 `token` 响应，数据改走 `POST /api/video/paged`（客户端过滤可播放 mp4、按作者名过滤、随机抓页洗牌），封面/头像用实体里的远程 URL，分类计数用 paged 总数，博主列表从视频聚合。降级状态按服务器地址记住。旧版下收藏页签只含默认收藏夹，搜索只按标题。
+
 ## 项目结构
 
 ```
