@@ -11,10 +11,8 @@ class DysyncApplication : Application() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             WebView.setDataDirectorySuffix("dysync")
         }
-        // 全局启用 Cookie
         CookieManager.getInstance().setAcceptCookie(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(null, true)
-        }
+        // 第三方 Cookie 必须针对具体 WebView 实例设置（在 MainActivity 里做），
+        // 这里传 null 是无效调用。
     }
 }

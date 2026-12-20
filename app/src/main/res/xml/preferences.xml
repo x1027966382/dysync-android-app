@@ -41,6 +41,22 @@
             app:useSimpleSummaryProvider="true"
             android:enabled="false" />
 
+        <Preference
+            android:key="pref_test_connection"
+            android:title="测试连接"
+            android:summary="按当前目标地址与代理设置实际连一次" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:title="🧹 数据"
+        app:key="cat_data">
+
+        <Preference
+            android:key="pref_clear_data"
+            android:title="清除登录状态与网页数据"
+            android:summary="删除 Cookie 与本地存储，下次打开需重新登录" />
+
     </PreferenceCategory>
 
     <PreferenceCategory
@@ -50,13 +66,13 @@
         <Preference
             android:key="pref_version"
             android:title="版本"
-            android:summary="1.1.0"
+            android:summary="—"
             android:selectable="false" />
 
         <Preference
             android:key="pref_github"
             android:title="项目源码"
-            android:summary="https://github.com/jianzhichu/dysync.net"
+            android:summary="https://github.com/x1027966382/dysync-android-app"
             android:selectable="true" />
 
     </PreferenceCategory>

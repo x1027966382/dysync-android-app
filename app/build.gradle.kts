@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("kotlin-android")
 }
 
 android {
@@ -12,18 +11,23 @@ android {
         applicationId = "com.example.dysync"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
 
+    // 签名密钥只从环境变量读取，不在仓库里写死密码。
+    // 没有密钥文件时 release 回退到 debug 签名，保证本地能构建；
+    // CI 应通过 Secrets 注入固定密钥，否则每次构建签名不同、无法覆盖升级。
+    val ciKeystorePath = System.getenv("CI_KEYSTORE_PATH") ?: "ci-release.keystore"
+    val ciKeystoreFile = file(ciKeystorePath)
     signingConfigs {
         create("ciRelease") {
-            storeFile = file(System.getenv("CI_KEYSTORE_PATH") ?: "ci-release.keystore")
-            storePassword = System.getenv("CI_KEYSTORE_PASSWORD") ?: "dysync123"
-            keyAlias = "dysync"
-            keyPassword = System.getenv("CI_KEY_PASSWORD") ?: "dysync123"
+            storeFile = ciKeystoreFile
+            storePassword = System.getenv("CI_KEYSTORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("CI_KEY_ALIAS") ?: "dysync"
+            keyPassword = System.getenv("CI_KEY_PASSWORD") ?: ""
         }
     }
 
@@ -31,7 +35,11 @@ android {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("ciRelease")
+            signingConfig = if (ciKeystoreFile.exists()) {
+                signingConfigs.getByName("ciRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             isDebuggable = true
@@ -61,6 +69,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.fragment:fragment-ktx:1.8.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
+    // WebView ProxyController（官方代理 API）
+    implementation("androidx.webkit:webkit:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

@@ -1,19 +1,33 @@
 package com.example.dysync
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.Toolbar
+import androidx.preference.EditTextPreference
+import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.SwitchPreferenceCompat
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.settings_activity)
+        // 布局里有 Toolbar，必须 setSupportActionBar 标题/返回箭头才会生效
+        setSupportActionBar(findViewById<Toolbar>(R.id.settings_toolbar))
+        supportActionBar?.setDisplayHomeAsUpEnabled(true)
         if (savedInstanceState == null) {
             supportFragmentManager.beginTransaction()
                 .replace(R.id.settings_container, SettingsFragment())
                 .commit()
         }
-        supportActionBar?.setDisplayHomeAsUpEnabled(true)
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -23,36 +37,114 @@ class SettingsActivity : AppCompatActivity() {
 }
 
 class SettingsFragment : PreferenceFragmentCompat() {
+
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.preferences, rootKey)
 
-        val proxyEnabledPref = findPreference<androidx.preference.SwitchPreferenceCompat>("proxy_enabled")
-        val proxyHostPref = findPreference<androidx.preference.EditTextPreference>("proxy_host")
-        val proxyPortPref = findPreference<androidx.preference.EditTextPreference>("proxy_port")
-        val targetUrlPref = findPreference<androidx.preference.EditTextPreference>("target_url")
+        val proxyEnabledPref = findPreference<SwitchPreferenceCompat>("proxy_enabled")
+        val proxyHostPref = findPreference<EditTextPreference>("proxy_host")
+        val proxyPortPref = findPreference<EditTextPreference>("proxy_port")
+        val targetUrlPref = findPreference<EditTextPreference>("target_url")
 
-        // 代理开关控制 host/port 可用性
-        proxyEnabledPref?.setOnPreferenceChangeListener { _, newValue ->
-            val enabled = (newValue as Boolean)
+        fun syncProxyEnabled(enabled: Boolean) {
             proxyHostPref?.isEnabled = enabled
             proxyPortPref?.isEnabled = enabled
+        }
+        syncProxyEnabled(proxyEnabledPref?.isChecked == true)
+        proxyEnabledPref?.setOnPreferenceChangeListener { _, newValue ->
+            syncProxyEnabled(newValue as Boolean)
             true
         }
 
-        // 初始状态
-        val enabled = proxyEnabledPref?.isChecked == true
-        proxyHostPref?.isEnabled = enabled
-        proxyPortPref?.isEnabled = enabled
-
-        // 保存时同步到 MainActivity（通过 SharedPreferences 自动生效）
         targetUrlPref?.setOnPreferenceChangeListener { _, newValue ->
-            val url = newValue.toString()
-            if (url.startsWith("http://") || url.startsWith("https://")) {
-                true
-            } else {
-                findPreference<androidx.preference.EditTextPreference>("target_url")?.setSummary("必须以 http:// 或 https:// 开头")
-                false
+            val url = newValue.toString().trim()
+            val valid = (url.startsWith("http://") || url.startsWith("https://")) &&
+                ProxyUtils.dysyncUriToHttp(url) != null
+            if (!valid) {
+                toast("目标地址不合法，需以 http:// 或 https:// 开头且包含主机名")
+            }
+            valid
+        }
+
+        proxyHostPref?.setOnPreferenceChangeListener { _, newValue ->
+            val valid = ProxyUtils.isValidHost(newValue.toString())
+            if (!valid) toast("代理主机不合法，只填 IP 或域名，不要带协议和端口")
+            valid
+        }
+
+        proxyPortPref?.setOnPreferenceChangeListener { _, newValue ->
+            val port = newValue.toString().trim().toIntOrNull()
+            val valid = port != null && ProxyUtils.isValidPort(port)
+            if (!valid) toast("代理端口必须是 1–65535 的数字")
+            valid
+        }
+
+        findPreference<Preference>("pref_test_connection")?.setOnPreferenceClickListener {
+            testConnection(it)
+            true
+        }
+
+        findPreference<Preference>("pref_clear_data")?.setOnPreferenceClickListener {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
+            toast("已清除登录状态与网页数据，下次打开需重新登录")
+            true
+        }
+
+        findPreference<Preference>("pref_github")?.setOnPreferenceClickListener {
+            startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/x1027966382/dysync-android-app")
+                )
+            )
+            true
+        }
+
+        findPreference<Preference>("pref_version")?.summary = runCatching {
+            val ctx = requireContext()
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        }.getOrNull() ?: "未知"
+    }
+
+    override fun onDestroy() {
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun testConnection(pref: Preference) {
+        val ctx = context ?: return
+        val config = ProxyUtils.getProxyConfig(ctx)
+        pref.summary = "正在测试 ${config.targetUrl} …"
+        ioExecutor.execute {
+            val result = try {
+                val proxy = ProxyUtils.createProxy(config)
+                val conn = (if (proxy != null) {
+                    URL(config.targetUrl).openConnection(proxy)
+                } else {
+                    URL(config.targetUrl).openConnection()
+                }) as HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                conn.instanceFollowRedirects = false
+                val code = conn.responseCode
+                conn.disconnect()
+                "连接成功，HTTP $code" +
+                    if (config.isUsable) "（经代理 ${config.host}:${config.port}）" else "（直连）"
+            } catch (e: Exception) {
+                "连接失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            activity?.runOnUiThread {
+                pref.summary = result
+                toast(result)
             }
         }
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
     }
 }
