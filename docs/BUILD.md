@@ -4,17 +4,17 @@
 
 - JDK 21
 - Gradle 8.7
-- Android SDK API 34
-- Android Build Tools 34.0.0
+- Android SDK API 35
+- Android Build Tools 35.0.0
 
 ## 本地构建
 
 ```bash
 # 安装依赖
-./gradlew clean
+gradle clean
 
 # 构建 Release APK
-./gradlew assembleRelease
+gradle assembleRelease
 
 # 输出路径
 # app/build/outputs/apk/release/app-release.apk
@@ -36,10 +36,9 @@
 3. **Accept Android SDK Licenses** — 接受 SDK 许可证
 4. **Install Android SDK Platform & Build Tools** — 安装 API 34 和构建工具
 5. **Install Gradle** — 下载 Gradle 8.7
-6. **Generate Valid Icons** — 用 ImageMagick 生成有效 PNG 图标
+6. **Prepare Signing Keystore** — 优先解码 Secrets 里的固定密钥，未配置则生成临时密钥（新 APK 无法覆盖升级）
 7. **Build Release APK** — 执行 `gradle assembleRelease`
-8. **Create GitHub Release** — 创建 Release
-9. **Upload APK to Release** — 上传 APK
+8. **Upload APK as Artifact** — 上传 APK 为 Actions Artifact
 
 ## 已知问题与修复
 
@@ -84,9 +83,9 @@ done
 |------|--------|--------|
 | supportZoom | `supportZoom = true` | `setSupportZoom(true)` |
 | AppCache | `setAppCacheEnabled(true)` / `setAppCachePath(...)` | 删除（API 34 已移除） |
-| SSL 错误 | 缺少 import | `import android.webkit.SslError` / `import android.webkit.SslErrorHandler` |
+| SSL 错误 | 未处理自签名证书 | 实现 `onReceivedSslError`，目标主机弹框确认（`SslError` 类一直存在，并非 API 34 移除） |
 | 下载监听 | `WebView.downloadListener = ...` | `WebView.setDownloadListener(...)` |
-| 下载管理器 | 缺少 import | `import android.os.Environment` / `import android.download.DownloadManager` |
+| 下载管理器 | 缺少 import | `import android.app.DownloadManager` |
 | 请求属性 | `requestProperty(...)` | `setRequestProperty(...)` |
 | 主机名校验 | `conn.hostnameVerifier = { _, _ -> true }` | `conn.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }` |
 
@@ -108,14 +107,14 @@ plugins {
 
 android {
     namespace = "com.example.dysync"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.example.dysync"
-        minSdk = 21
-        targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     buildTypes {
@@ -129,12 +128,12 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
     }
 
     kotlinOptions {
-        jvmTarget = "17"
+        jvmTarget = "1.8"
     }
 }
 ```
@@ -145,14 +144,14 @@ android {
 
 ```bash
 # 在项目根目录执行
-./gradlew assembleRelease --info 2>&1 | tee build.log
+gradle assembleRelease --info 2>&1 | tee build.log
 ```
 
 ### 清理并重新构建
 
 ```bash
-./gradlew clean
-./gradlew assembleRelease
+gradle clean
+gradle assembleRelease
 ```
 
 ### Android 17 / HyperOS 安装问题
@@ -160,7 +159,7 @@ android {
 **症状**：APK 安装后无法打开（小米 15 / HyperOS / Android 17）。
 
 **原因**：
-1. `targetSdk = 34` 太低，Android 17 对低 targetSdk 应用的兼容性处理不同
+1. `targetSdk = 35` 太低，Android 17 对低 targetSdk 应用的兼容性处理不同
 2. `AndroidManifest.xml` 中 `package="..."` 属性已废弃（AGP 8+ 不再支持）
 3. `network_security_config.xml` 中 `base-config` 的 `cleartextTrafficPermitted="false"` 会阻止 HTTP 流量
 
