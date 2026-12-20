@@ -1,0 +1,96 @@
+package com.example.dysync
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+
+class LoginActivity : AppCompatActivity() {
+
+    private lateinit var serverInput: EditText
+    private lateinit var usernameInput: EditText
+    private lateinit var passwordInput: EditText
+    private lateinit var loginButton: Button
+    private lateinit var progress: ProgressBar
+    private lateinit var errorText: TextView
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        setContentView(R.layout.activity_login)
+
+        serverInput = findViewById(R.id.serverInput)
+        usernameInput = findViewById(R.id.usernameInput)
+        passwordInput = findViewById(R.id.passwordInput)
+        loginButton = findViewById(R.id.loginButton)
+        progress = findViewById(R.id.loginProgress)
+        errorText = findViewById(R.id.loginError)
+
+        serverInput.setText(SessionStore.baseUrl(this))
+        usernameInput.setText(SessionStore.userName(this) ?: "douyin")
+
+        loginButton.setOnClickListener { doLogin() }
+        passwordInput.setOnEditorActionListener { _, _, _ -> doLogin(); true }
+
+        // 已有 token 时先验证会话，有效直接进播放页
+        if (SessionStore.token(this) != null) {
+            setLoading(true)
+            ApiClient(this).session { result ->
+                runOnUiThread {
+                    setLoading(false)
+                    if (result.isSuccess) {
+                        openFeed()
+                    } else if ((result.exceptionOrNull() as? ApiException)?.unauthorized == true) {
+                        SessionStore.clearSession(this)
+                        showError("登录已过期，请重新登录")
+                    }
+                    // 网络错误时留在登录页，让用户改地址或重试
+                }
+            }
+        }
+    }
+
+    private fun doLogin() {
+        val server = serverInput.text.toString().trim()
+        val username = usernameInput.text.toString().trim()
+        val password = passwordInput.text.toString()
+        if (server.isEmpty() || username.isEmpty() || password.isEmpty()) {
+            showError("服务器地址、用户名、密码都要填")
+            return
+        }
+        SessionStore.saveBaseUrl(this, server)
+        setLoading(true)
+        errorText.visibility = View.GONE
+        ApiClient(this).login(username, password) { result ->
+            runOnUiThread {
+                setLoading(false)
+                result.onSuccess { (token, userName) ->
+                    SessionStore.saveSession(this, token, userName.ifBlank { username })
+                    openFeed()
+                }.onFailure { e ->
+                    showError(e.message ?: "登录失败")
+                }
+            }
+        }
+    }
+
+    private fun openFeed() {
+        startActivity(Intent(this, MainActivity::class.java))
+        finish()
+    }
+
+    private fun setLoading(loading: Boolean) {
+        progress.visibility = if (loading) View.VISIBLE else View.GONE
+        loginButton.isEnabled = !loading
+    }
+
+    private fun showError(msg: String) {
+        errorText.text = msg
+        errorText.visibility = View.VISIBLE
+    }
+}
