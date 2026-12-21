@@ -308,6 +308,23 @@ class ApiParserTest {
         )
         assertEquals("", MediaUrls.resolve(base, "", "abc", bridge = true))
         assertEquals("", MediaUrls.resolve(base, "null", "abc", bridge = true))
+        // 头像版本参数：绕开 bridge 旧版坏缓存；只动本服务器 /avatar 地址
+        assertEquals(
+            "http://192.168.5.9:10202/api/video/1/avatar?token=<redacted>&v=2",
+            MediaUrls.withAvatarVersion(
+                "http://192.168.5.9:10202/api/video/1/avatar?token=<redacted>", base
+            )
+        )
+        assertEquals(
+            "https://cdn.example.com/avatar.jpg",
+            MediaUrls.withAvatarVersion("https://cdn.example.com/avatar.jpg", base)
+        )
+        assertEquals(
+            "http://192.168.5.9:10202/api/video/1/cover?token=<redacted>",
+            MediaUrls.withAvatarVersion(
+                "http://192.168.5.9:10202/api/video/1/cover?token=<redacted>", base
+            )
+        )
     }
 
     @Test

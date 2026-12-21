@@ -14,10 +14,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import coil.load
-import coil.transform.CircleCropTransformation
 
-/** 博主列表：点一位博主进入他的竖屏信息流。 */
+/** 博主列表：点一位博主先弹他的视频列表，点某一条才进播放页播。 */
 class AuthorsActivity : AppCompatActivity() {
 
     private lateinit var api: ApiClient
@@ -146,14 +144,32 @@ class AuthorsActivity : AppCompatActivity() {
 
             init {
                 view.setOnClickListener {
-                    item?.let {
-                        startActivity(
-                            Intent(this@AuthorsActivity, MainActivity::class.java)
-                                .putExtra(MainActivity.EXTRA_AUTHOR_ID, it.authorId)
-                                .putExtra(MainActivity.EXTRA_AUTHOR_NAME, it.name)
-                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        )
-                        finish()
+                    item?.let { author ->
+                        val avatarUrl = author.avatarUrl.ifBlank {
+                            if (author.sampleVideoId.isNotBlank()) {
+                                api.avatarUrl(author.sampleVideoId)
+                            } else {
+                                ""
+                            }
+                        }
+                        AuthorVideosSheet(
+                            this@AuthorsActivity, api,
+                            author.authorId, author.name, avatarUrl
+                        ) { items, index, _, _ ->
+                            startActivity(
+                                Intent(this@AuthorsActivity, MainActivity::class.java)
+                                    .putExtra(MainActivity.EXTRA_AUTHOR_ID, author.authorId)
+                                    .putExtra(MainActivity.EXTRA_AUTHOR_NAME, author.name)
+                                    .putExtra(
+                                        MainActivity.EXTRA_VIDEO_ID, items[index].id
+                                    )
+                                    .addFlags(
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                    )
+                            )
+                            finish()
+                        }.show()
                     }
                 }
             }
@@ -165,11 +181,7 @@ class AuthorsActivity : AppCompatActivity() {
                 val avatarUrl = author.avatarUrl.ifBlank {
                     if (author.sampleVideoId.isNotBlank()) api.avatarUrl(author.sampleVideoId) else ""
                 }
-                if (avatarUrl.isNotBlank()) {
-                    avatar.load(avatarUrl) {
-                        transformations(CircleCropTransformation())
-                    }
-                }
+                AvatarImage.load(avatar, avatarUrl, author.name)
             }
         }
     }
