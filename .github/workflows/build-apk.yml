@@ -41,7 +41,7 @@ jobs:
           CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
         run: |
           if [ -n "$CI_KEYSTORE_BASE64" ]; then
-            echo "$CI_KEYSTORE_BASE64" | base64 -d > ci-release.keystore
+            base64 -d ci-keystore.p12.b64 > ci-release.keystore
             echo "Using fixed signing keystore from Secrets (APK can upgrade in place)."
           else
             echo "::warning::CI_KEYSTORE_BASE64 secret not set; generating a throwaway keystore. This APK will NOT upgrade over previous installs (different signature) - uninstall first."
