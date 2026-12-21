@@ -2,6 +2,9 @@ package com.example.dysync
 
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -14,6 +17,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -31,6 +35,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import androidx.preference.PreferenceManager
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.tabs.TabLayout
 import kotlin.random.Random
 
@@ -79,10 +85,11 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private val playerItemIds = mutableMapOf<ExoPlayer, String>()
     private var currentPosition = -1
     private var userPaused = false
-    private var speedIndex = 0
-    private val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+    private val speedState = SpeedState()
     private var muted = false
-    private var longPressBoost = false
+    private var playbackMode = PlaybackMode.LOOP
+    /** 随机模式下预先选好并预加载的下一条位置；-1 表示未选。 */
+    private var nextRandomPosition = -1
 
     private val handler = Handler(Looper.getMainLooper())
     private val progressRunnable = object : Runnable {
@@ -119,7 +126,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
         stateMessage = findViewById(R.id.stateMessage)
         stateRetry = findViewById(R.id.stateRetry)
 
-        adapter = FeedAdapter(api, this)
+        playbackMode = PlaybackMode.fromStorage(
+            PreferenceManager.getDefaultSharedPreferences(this)
+                .getString(PREF_PLAYBACK_MODE, null)
+        )
+        adapter = FeedAdapter(api, this).apply {
+            speedLabel = speedState.label()
+            modeLabel = playbackMode.label
+        }
         pager.orientation = ViewPager2.ORIENTATION_VERTICAL
         pager.offscreenPageLimit = 1
         pager.adapter = adapter
@@ -228,6 +242,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         if (currentType == null && currentAuthorId == null && currentKeyword == null) "random" else "latest"
 
     private fun reloadFeed() {
+        endBoost()
+        nextRandomPosition = -1
         loadGeneration++
         nextPage = 1
         total = 0
@@ -358,7 +374,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 .setLoadControl(loadControl)
                 .build()
                 .apply {
-                    repeatMode = Player.REPEAT_MODE_ONE
+                    repeatMode = repeatModeFor(playbackMode)
                     addListener(playerListener(this))
                 }
         }.toMutableList()
@@ -380,6 +396,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 }
         }
 
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && player == currentPlayer) {
+                onCurrentVideoEnded()
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             if (player == currentPlayer) {
                 Toast.makeText(
@@ -399,6 +421,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     private fun playAt(position: Int) {
+        endBoost()
         val item = adapter.itemAt(position) ?: return
         if (position == currentPosition && playerItemIds[currentPlayer] == item.id) {
             attachPlayerToHolder(position)
@@ -421,8 +444,21 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentPlayer.playWhenReady = true
         currentPlayer.play()
 
-        // 预加载下一条
-        adapter.itemAt(position + 1)?.let { next ->
+        // 预加载下一条：随机模式预加载预先选好的随机条目，其余模式预加载顺序下一条
+        val preloadPosition = when (playbackMode) {
+            PlaybackMode.RANDOM -> {
+                if (nextRandomPosition == position || nextRandomPosition !in 0 until adapter.size()) {
+                    nextRandomPosition = PlaybackModeLogic.nextPosition(
+                        PlaybackMode.RANDOM, position, adapter.size()
+                    ) ?: -1
+                }
+                nextRandomPosition
+            }
+            else -> position + 1
+        }
+        // 随机池太小就顺手多拉一页，扩大随机范围
+        if (playbackMode == PlaybackMode.RANDOM && adapter.size() < total) loadNextPage()
+        adapter.itemAt(preloadPosition)?.let { next ->
             if (playerItemIds[preloadPlayer] != next.id) {
                 preloadPlayer.pause()
                 preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next.id)))
@@ -442,7 +478,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
             if (holder.playerView.player !== currentPlayer) {
                 holder.playerView.player = currentPlayer
             }
-            holder.speedButton.text = "${speeds[speedIndex]}x"
+            holder.speedButton.text = speedState.label()
+            holder.modeButton.text = playbackMode.label
+            holder.boostIndicator.visibility =
+                if (speedState.boosting) View.VISIBLE else View.GONE
             holder.muteButton.setImageResource(
                 if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume
             )
@@ -451,8 +490,48 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     private fun applyPlaybackSettings(player: ExoPlayer) {
-        player.setPlaybackSpeed(if (longPressBoost) 2.0f else speeds[speedIndex])
+        player.setPlaybackSpeed(speedState.effectiveSpeed)
         player.volume = if (muted) 0f else 1f
+        player.repeatMode = repeatModeFor(playbackMode)
+    }
+
+    private fun repeatModeFor(mode: PlaybackMode): Int =
+        if (mode == PlaybackMode.LOOP) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+
+    /** 结束长按加速并恢复选定倍速；所有松手/切页/暂停路径都走这里。 */
+    private fun endBoost() {
+        if (!speedState.endBoost()) return
+        if (players.isNotEmpty()) applyPlaybackSettings(currentPlayer)
+        currentHolder()?.boostIndicator?.visibility = View.GONE
+    }
+
+    /** 非循环模式下当前视频播完：随机跳一条或顺序下一条。 */
+    private fun onCurrentVideoEnded() {
+        if (userPaused || currentPosition < 0) return
+        val target = when (playbackMode) {
+            PlaybackMode.LOOP -> null
+            PlaybackMode.RANDOM ->
+                if (nextRandomPosition in 0 until adapter.size() &&
+                    nextRandomPosition != currentPosition
+                ) {
+                    nextRandomPosition
+                } else {
+                    PlaybackModeLogic.nextPosition(
+                        PlaybackMode.RANDOM, currentPosition, adapter.size()
+                    )
+                }
+            PlaybackMode.SEQUENTIAL -> {
+                val next = PlaybackModeLogic.nextPosition(
+                    PlaybackMode.SEQUENTIAL, currentPosition, adapter.size()
+                )
+                if (next == null && adapter.size() < total) loadNextPage()
+                next
+            }
+        }
+        if (target != null) {
+            nextRandomPosition = -1
+            pager.setCurrentItem(target, true)
+        }
     }
 
     private fun updateProgress() {
@@ -475,6 +554,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     // ---------- FeedActions ----------
 
     override fun onTogglePlay() {
+        endBoost()
         if (currentPlayer.isPlaying) {
             currentPlayer.pause()
             userPaused = true
@@ -510,9 +590,106 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     override fun onSpeedClick() {
-        speedIndex = (speedIndex + 1) % speeds.size
+        speedState.cycle()
+        adapter.speedLabel = speedState.label()
         applyPlaybackSettings(currentPlayer)
-        currentHolder()?.speedButton?.text = "${speeds[speedIndex]}x"
+        currentHolder()?.speedButton?.text = speedState.label()
+    }
+
+    override fun onModeClick() {
+        playbackMode = playbackMode.next()
+        PreferenceManager.getDefaultSharedPreferences(this).edit()
+            .putString(PREF_PLAYBACK_MODE, playbackMode.storageValue).apply()
+        adapter.modeLabel = playbackMode.label
+        nextRandomPosition = -1
+        players.forEach { it.repeatMode = repeatModeFor(playbackMode) }
+        currentHolder()?.modeButton?.text = playbackMode.label
+        val message = when (playbackMode) {
+            PlaybackMode.LOOP -> "单曲循环"
+            PlaybackMode.RANDOM -> "随机播放"
+            PlaybackMode.SEQUENTIAL -> "顺序播放"
+        }
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        // 切到随机/顺序时按新模式预加载下一条（复用 playAt 的预加载逻辑需切页，
+        // 这里只清掉随机目标，播完跳转时现选也来得及）
+    }
+
+    override fun onDetailClick(item: FeedItem) {
+        showVideoDetail(item)
+    }
+
+    private fun showVideoDetail(item: FeedItem) {
+        val dialog = BottomSheetDialog(this)
+        val view = layoutInflater.inflate(R.layout.dialog_video_detail, null)
+        dialog.setContentView(view)
+        view.findViewById<TextView>(R.id.detailTitle).text =
+            item.title.ifBlank { "（无标题）" }
+        val durationMs =
+            if (adapter.itemAt(currentPosition)?.id == item.id && players.isNotEmpty()) {
+                currentPlayer.duration
+            } else {
+                0L
+            }
+        val rows = listOf(
+            "博主" to item.author.ifBlank { "未知" },
+            "分类" to item.typeName.ifBlank { "未知" },
+            "类型" to if (item.isImagePost) "图文合成视频" else "视频",
+            "发布时间" to DetailFormat.dateTime(item.createTime),
+            "同步时间" to DetailFormat.dateTime(item.syncTime),
+            "分辨率" to item.resolution.ifBlank { "未知" },
+            "时长" to DetailFormat.duration(durationMs),
+            "文件大小" to DetailFormat.fileSize(item.fileSize),
+            "视频ID" to item.id
+        )
+        val container = view.findViewById<LinearLayout>(R.id.detailRows)
+        rows.forEach { (label, value) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 6, 0, 6)
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                setTextColor(0xFF9E9E9E.toInt())
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(96.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+            row.addView(TextView(this).apply {
+                text = value
+                setTextColor(0xFFFFFFFF.toInt())
+                textSize = 13f
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            container.addView(row)
+        }
+        view.findViewById<View>(R.id.detailCopyTitle).setOnClickListener {
+            copyToClipboard("视频标题", item.title)
+        }
+        view.findViewById<View>(R.id.detailCopyId).setOnClickListener {
+            copyToClipboard("视频ID", item.id)
+        }
+        view.findViewById<View>(R.id.detailDownload).setOnClickListener {
+            dialog.dismiss()
+            onDownload(item)
+        }
+        val authorButton = view.findViewById<View>(R.id.detailAuthor)
+        if (item.authorId.isBlank()) {
+            authorButton.visibility = View.GONE
+        } else {
+            authorButton.setOnClickListener {
+                dialog.dismiss()
+                onAuthorClick(item)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun Int.dp(): Int = (this * resources.displayMetrics.density).toInt()
+
+    private fun copyToClipboard(label: String, text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, "已复制$label", Toast.LENGTH_SHORT).show()
     }
 
     override fun onMuteClick() {
@@ -529,10 +706,13 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     override fun onLongPressSpeed(start: Boolean) {
-        if (longPressBoost == start) return
-        longPressBoost = start
-        applyPlaybackSettings(currentPlayer)
-        if (start) Toast.makeText(this, "2.0x", Toast.LENGTH_SHORT).show()
+        if (start) {
+            if (!speedState.startBoost()) return
+            if (players.isNotEmpty()) applyPlaybackSettings(currentPlayer)
+            currentHolder()?.boostIndicator?.visibility = View.VISIBLE
+        } else {
+            endBoost()
+        }
     }
 
     // ---------- 生命周期 ----------
@@ -551,6 +731,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     override fun onPause() {
+        endBoost()
         handler.removeCallbacks(progressRunnable)
         if (players.isNotEmpty()) currentPlayer.pause()
         super.onPause()
@@ -564,6 +745,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     companion object {
+        private const val PREF_PLAYBACK_MODE = "playback_mode"
         const val EXTRA_AUTHOR_ID = "extra_author_id"
         const val EXTRA_AUTHOR_NAME = "extra_author_name"
     }
