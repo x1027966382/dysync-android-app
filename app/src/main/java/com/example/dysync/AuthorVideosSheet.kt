@@ -11,7 +11,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import coil.load
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 
@@ -152,6 +151,11 @@ class AuthorVideosSheet(
 
         override fun getItemCount(): Int = items.size
 
+        override fun onViewRecycled(holder: Holder) {
+            holder.unbind()
+            super.onViewRecycled(holder)
+        }
+
         inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
             private val cover: ImageView = view.findViewById(R.id.authorVideoCover)
             private val title: TextView = view.findViewById(R.id.authorVideoTitle)
@@ -171,14 +175,19 @@ class AuthorVideosSheet(
                 }
             }
 
+            fun unbind() = ThumbCache.unbind(cover)
+
             fun bind(item: FeedItem) {
                 title.text = item.title.ifBlank { "（无标题）" }
                 val badgeText = item.cateName.ifBlank { item.typeName }
                 badge.text = badgeText
                 badge.visibility = if (badgeText.isBlank()) View.GONE else View.VISIBLE
-                cover.load(item.coverUrl.ifBlank { api.coverUrl(item.id) }) {
-                    crossfade(true)
-                }
+                // 封面链：本地抽帧缓存 -> 实体/bridge 封面 -> 本地抽帧生成 -> 占位
+                ThumbCache.loadCover(
+                    cover, item.id,
+                    item.coverUrl.ifBlank { api.coverUrl(item.id) },
+                    api.playUrl(item)
+                )
             }
         }
     }

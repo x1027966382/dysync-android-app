@@ -81,6 +81,11 @@
         app:key="cat_data">
 
         <Preference
+            android:key="pref_thumb_cache"
+            android:title="缩略图缓存"
+            android:summary="—" />
+
+        <Preference
             android:key="pref_clear_data"
             android:title="清除登录状态与网页数据"
             android:summary="删除 Cookie 与本地存储，下次打开需重新登录" />
