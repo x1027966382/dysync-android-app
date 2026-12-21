@@ -406,10 +406,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private fun initPlayers() {
         val dataSourceFactory = OkHttpDataSource.Factory(api.httpClient)
             .setUserAgent("DysyncApp/2.0")
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
-            .build()
         players = (0..1).map {
+            // 每个播放器必须用独立的 LoadControl：共享同一实例但播放线程不同会抛
+            // "Players that share the same LoadControl must share the same playback thread"
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
+                .build()
             ExoPlayer.Builder(this)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .setLoadControl(loadControl)
@@ -484,10 +486,13 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private fun playAt(position: Int) {
         endBoost()
         val item = adapter.itemAt(position) ?: return
-        if (position == currentPosition && playerItemIds[currentPlayer] == item.id) {
+        if (position == currentPosition && playerItemIds[currentPlayer] == item.id &&
+            currentPlayer.playbackState != Player.STATE_IDLE
+        ) {
             attachPlayerToHolder(position)
             return
         }
+        // 出错后播放器停在 IDLE：同一条也要重新 prepare 才能恢复，不能直接 return
         currentPosition = position
         userPaused = false
         AppLogger.i(
@@ -497,7 +502,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
         )
 
         // 预加载的正好是这一条就直接切换，避免重新缓冲
-        if (playerItemIds[preloadPlayer] == item.id) {
+        if (playerItemIds[preloadPlayer] == item.id &&
+            preloadPlayer.playbackState != Player.STATE_IDLE
+        ) {
             currentPlayer.pause()
             currentPlayerIndex = 1 - currentPlayerIndex
         } else {
@@ -525,7 +532,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
         // 随机池太小就顺手多拉一页，扩大随机范围
         if (playbackMode == PlaybackMode.RANDOM && adapter.size() < total) loadNextPage()
         adapter.itemAt(preloadPosition)?.let { next ->
-            if (playerItemIds[preloadPlayer] != next.id) {
+            if (playerItemIds[preloadPlayer] != next.id ||
+                preloadPlayer.playbackState == Player.STATE_IDLE
+            ) {
                 preloadPlayer.pause()
                 preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next.id)))
                 playerItemIds[preloadPlayer] = next.id

@@ -9,6 +9,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LoginActivity : AppCompatActivity() {
 
@@ -18,6 +19,7 @@ class LoginActivity : AppCompatActivity() {
     private lateinit var loginButton: Button
     private lateinit var progress: ProgressBar
     private lateinit var errorText: TextView
+    private val loginInFlight = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,10 +62,12 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun doLogin() {
+        if (!loginInFlight.compareAndSet(false, true)) return
         val server = serverInput.text.toString().trim()
         val username = usernameInput.text.toString().trim()
         val password = passwordInput.text.toString()
         if (server.isEmpty() || username.isEmpty() || password.isEmpty()) {
+            loginInFlight.set(false)
             showError("服务器地址、用户名、密码都要填")
             return
         }
@@ -72,6 +76,7 @@ class LoginActivity : AppCompatActivity() {
         errorText.visibility = View.GONE
         ApiClient(this).login(username, password) { result ->
             runOnUiThread {
+                loginInFlight.set(false)
                 setLoading(false)
                 result.onSuccess { (token, userName) ->
                     SessionStore.saveSession(this, token, userName.ifBlank { username })
