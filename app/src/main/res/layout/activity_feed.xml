@@ -10,17 +10,22 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- 顶部栏：分类页签 + 搜索/博主/刷新/设置 -->
+    <!-- 顶部栏：分类页签 + 搜索/博主/刷新/设置；下方风格 chips 横滑行（bridge） -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
+        android:orientation="vertical"
+        android:paddingTop="36dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="8dp"
-        android:paddingTop="36dp"
         android:paddingEnd="4dp"
-        android:paddingBottom="8dp">
+        android:paddingBottom="4dp">
 
         <com.google.android.material.tabs.TabLayout
             android:id="@+id/categoryTabs"
@@ -69,12 +74,31 @@
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
+    <HorizontalScrollView
+        android:id="@+id/categoryChipsScroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/categoryChipsRow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="2dp"
+            android:paddingBottom="8dp" />
+    </HorizontalScrollView>
+    </LinearLayout>
+
     <TextView
         android:id="@+id/feedTitle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="84dp"
+        android:layout_marginTop="128dp"
         android:background="@drawable/bg_circle"
         android:paddingStart="12dp"
         android:paddingTop="4dp"

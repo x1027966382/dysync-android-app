@@ -206,7 +206,7 @@ class ApiParserTest {
             {"code":0,"data":{"items":[
               {"id":"2102552555455557632","awemeId":null,"title":"标题","authorId":"u1",
                "author":"博主A","type":"custom","typeName":"收藏夹","typeCode":5,
-               "cateId":"cate9","cateName":"美食收藏","tags":["美食","探店"],
+               "cateId":"cate9","cateName":"美食收藏","category":"美食","tags":["美食","探店"],
                "coverUrl":"/api/video/2102552555455557632/cover",
                "avatarUrl":"/api/video/2102552555455557632/avatar",
                "playUrl":"/api/video/2102552555455557632/play",
@@ -228,6 +228,7 @@ class ApiParserTest {
         assertEquals("custom", first.type)
         assertEquals("cate9", first.cateId)
         assertEquals("美食收藏", first.cateName)
+        assertEquals("美食", first.category)
         assertEquals(listOf("美食", "探店"), first.tags)
         assertEquals("/api/video/2102552555455557632/play", first.playUrl)
         assertEquals("1735689600000", first.createTime)
@@ -235,6 +236,7 @@ class ApiParserTest {
         // JSON null 洗成空串而不是 "null"
         assertEquals("", page.items[1].cateId)
         assertEquals("", page.items[1].cateName)
+        assertEquals("", page.items[1].category)
         assertEquals("", page.items[1].createTime)
     }
 
@@ -343,5 +345,24 @@ class ApiParserTest {
         assertEquals(1000, s.total)
         assertEquals(300, s.favorite)
         assertEquals(88, s.authors)
+    }
+
+    @Test
+    fun parseCategories_itemsTotalCategorized() {
+        val body = """{"code":0,"data":{"items":[
+            {"name":"舞蹈","count":1200},{"name":"美食","count":800},
+            {"name":"","count":5},{"name":null,"count":3}],
+            "total":55974,"categorized":40000}}"""
+        val result = ApiParser.parseCategories(body)
+        assertEquals(55974, result.total)
+        assertEquals(40000, result.categorized)
+        // 空名/null 名条目被过滤
+        assertEquals(2, result.items.size)
+        assertEquals("舞蹈", result.items[0].name)
+        assertEquals(1200, result.items[0].count)
+        // 空 data 不崩
+        val empty = ApiParser.parseCategories("""{"code":0,"data":null}""")
+        assertEquals(0, empty.items.size)
+        assertEquals(0, empty.total)
     }
 }

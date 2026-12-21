@@ -14,12 +14,12 @@ class BackStackTest {
         resolution = "", fileSize = 0, isImagePost = false
     )
 
-    private fun snapshot(keyword: String? = null, position: Int = 0) = FeedStateSnapshot(
+    private fun snapshot(keyword: String? = null, position: Int = 0, category: String? = null) = FeedStateSnapshot(
         type = null, cateId = null, cateName = null, authorId = null,
         authorName = null, keyword = keyword, seed = 42,
         items = listOf(item(1), item(2)), nextPage = 2, total = 100,
         feedPageSize = 20, currentPosition = position,
-        playbackPositionMs = 1234, userPaused = false, tabIndex = 0
+        playbackPositionMs = 1234, userPaused = false, tabIndex = 0, category = category
     )
 
     @Test
@@ -135,5 +135,15 @@ class BackStackTest {
             BackAction.EXIT,
             BackNavigation.decide(true, false, true, false, gate, 2_000)
         )
+    }
+
+    @Test
+    fun snapshotCategoryCountsAsFilterAndRoundTrips() {
+        val stack = FeedStateStack()
+        stack.push(snapshot(category = "舞蹈"))
+        val restored = stack.pop()
+        assertEquals("舞蹈", restored?.category)
+        assertTrue(restored!!.hasFilter)
+        assertFalse(snapshot().hasFilter)
     }
 }
