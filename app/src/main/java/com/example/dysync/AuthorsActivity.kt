@@ -57,6 +57,12 @@ class AuthorsActivity : AppCompatActivity() {
         reload()
     }
 
+    override fun onResume() {
+        super.onResume()
+        // 上层播放页登录过期已清 session 时，网格也别留着
+        if (::api.isInitialized && SessionStore.token(this) == null) finish()
+    }
+
     private fun statusBarHeight(): Int {
         val id = resources.getIdentifier("status_bar_height", "dimen", "android")
         return if (id > 0) resources.getDimensionPixelSize(id) else 0
@@ -156,6 +162,9 @@ class AuthorsActivity : AppCompatActivity() {
                             this@AuthorsActivity, api,
                             author.authorId, author.name, avatarUrl
                         ) { items, index, _, _ ->
+                            // 不 finish 网格页、也不 CLEAR_TOP：新的 MainActivity
+                            // 叠在网格之上（singleTop 只在栈顶时复用），返回时
+                            // finish 播放页即可回到网格原滚动位置。
                             startActivity(
                                 Intent(this@AuthorsActivity, MainActivity::class.java)
                                     .putExtra(MainActivity.EXTRA_AUTHOR_ID, author.authorId)
@@ -163,12 +172,8 @@ class AuthorsActivity : AppCompatActivity() {
                                     .putExtra(
                                         MainActivity.EXTRA_VIDEO_ID, items[index].id
                                     )
-                                    .addFlags(
-                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                            Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                    )
+                                    .putExtra(MainActivity.EXTRA_FROM_AUTHORS, true)
                             )
-                            finish()
                         }.show()
                     }
                 }

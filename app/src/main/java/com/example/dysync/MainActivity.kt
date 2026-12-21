@@ -108,6 +108,13 @@ class MainActivity : AppCompatActivity(), FeedActions {
     /** 从博主列表点选进来要定位播放的视频 id（可能不在第一页）。 */
     private var pendingStartVideoId: String? = null
     private var pendingStartPagesLeft = 0
+    /** 返回导航快照栈：进博主/搜索/收藏夹前压栈，返回原地恢复。 */
+    private val backStack = FeedStateStack()
+    private val doubleBackExit = DoubleBackExit()
+    /** 从博主网格点选进来的播放页（网格 Activity 还活在下面，返回 finish 回网格）。 */
+    private var fromAuthors = false
+    /** 程序化切页签（快照恢复/返回回全部）时抑制页签监听，避免重复 reload。 */
+    private var suppressTabListener = false
 
     // 播放器：两个实例轮换，当前播放 + 下一条预加载
     private var players = mutableListOf<ExoPlayer>()
@@ -223,6 +230,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
         categories.forEach { tabs.addTab(tabs.newTab().setText(it.label)) }
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
+                if (suppressTabListener) return
+                // 页签切换是换根层级：清空返回栈，不压栈（避免栈膨胀）
+                backStack.clear()
+                doubleBackExit.reset()
                 currentType = categories[tab.position].type
                 currentCateId = null
                 currentCateName = null
@@ -233,6 +244,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
             }
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
+                if (suppressTabListener) return
+                backStack.clear()
                 seed = Random.nextInt()
                 reloadFeed()
             }
@@ -243,6 +256,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
             startActivity(Intent(this, AuthorsActivity::class.java))
         }
         findViewById<View>(R.id.refreshButton).setOnClickListener {
+            backStack.clear()
             seed = Random.nextInt()
             reloadFeed()
             Toast.makeText(this, "换一批", Toast.LENGTH_SHORT).show()
@@ -253,7 +267,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
         stateRetry.setOnClickListener { reloadFeed() }
 
         // 从博主页点进来的作者信息流（可能带点选的视频 id）
+        fromAuthors = intent.getBooleanExtra(EXTRA_FROM_AUTHORS, false)
         intent.getStringExtra(EXTRA_AUTHOR_ID)?.let { authorId ->
+            pushSnapshot("博主入口")
             currentAuthorId = authorId
             currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
             pendingStartVideoId = intent.getStringExtra(EXTRA_VIDEO_ID)
@@ -308,19 +324,141 @@ class MainActivity : AppCompatActivity(), FeedActions {
         return null
     }
 
+    // ---------- 返回导航（方案 B：快照栈） ----------
+
+    private fun hasFilter(): Boolean =
+        currentAuthorId != null || currentKeyword != null || currentCateId != null
+
+    /** 进入新筛选层前把当前信息流状态压栈，返回时原地恢复。 */
+    private fun pushSnapshot(reason: String) {
+        val (items, position) = FeedStateStack.trimItems(
+            adapter.snapshotItems(), currentPosition
+        )
+        backStack.push(
+            FeedStateSnapshot(
+                type = currentType,
+                cateId = currentCateId,
+                cateName = currentCateName,
+                authorId = currentAuthorId,
+                authorName = currentAuthorName,
+                keyword = currentKeyword,
+                seed = seed,
+                items = items,
+                nextPage = nextPage,
+                total = total,
+                feedPageSize = feedPageSize,
+                currentPosition = position,
+                playbackPositionMs = if (players.isNotEmpty() && currentPosition >= 0) {
+                    currentPlayer.currentPosition.coerceAtLeast(0)
+                } else {
+                    0L
+                },
+                userPaused = userPaused,
+                tabIndex = tabs.selectedTabPosition.coerceAtLeast(0)
+            )
+        )
+        doubleBackExit.reset()
+        AppLogger.i(
+            "Nav",
+            "压栈 reason=$reason depth=${backStack.size} items=${items.size} pos=$position"
+        )
+    }
+
+    /** 弹出快照原地恢复：列表/位置/进度/页签/标题全部还原，不重新请求。 */
+    private fun restoreSnapshot(snapshot: FeedStateSnapshot) {
+        endBoost()
+        loadGeneration++ // 作废在途请求，避免覆盖恢复的列表
+        loading = false
+        pendingAdvanceAfterLoad = false
+        pendingStartVideoId = null
+        pendingStartPagesLeft = 0
+        nextRandomPosition = -1 // 清随机预选，恢复后按当前条目重新预加载
+        programmaticTarget = -1
+        currentType = snapshot.type
+        currentCateId = snapshot.cateId
+        currentCateName = snapshot.cateName
+        currentAuthorId = snapshot.authorId
+        currentAuthorName = snapshot.authorName
+        currentKeyword = snapshot.keyword
+        seed = snapshot.seed
+        total = snapshot.total
+        nextPage = snapshot.nextPage
+        feedPageSize = snapshot.feedPageSize
+        adapter.setItems(snapshot.items)
+        updateFeedTitle()
+        // 同步页签高亮但不触发监听的 reload
+        val tabIndex = snapshot.tabIndex.coerceIn(0, categories.size - 1)
+        if (tabs.selectedTabPosition != tabIndex) {
+            suppressTabListener = true
+            tabs.getTabAt(tabIndex)?.select()
+            suppressTabListener = false
+        }
+        AppLogger.i(
+            "Nav",
+            "恢复快照 depth=${backStack.size} items=${snapshot.items.size} " +
+                "pos=${snapshot.currentPosition} type=${snapshot.type} " +
+                "author=${snapshot.authorName ?: "-"} keyword=${snapshot.keyword ?: "-"}"
+        )
+        if (snapshot.items.isEmpty() || snapshot.currentPosition < 0) {
+            currentPosition = -1
+            reloadFeed()
+            return
+        }
+        hideState()
+        val position = snapshot.currentPosition.coerceIn(0, snapshot.items.size - 1)
+        currentPosition = -1 // 强制 playAt 重新装载，避免同 id 早返回跳过 seek
+        programmaticTarget = if (position == pager.currentItem) -1 else position
+        pager.setCurrentItem(position, false)
+        playAt(position)
+        if (snapshot.playbackPositionMs > 0) {
+            currentPlayer.seekTo(snapshot.playbackPositionMs)
+        }
+        if (snapshot.userPaused) {
+            currentPlayer.pause()
+            userPaused = true
+            currentHolder()?.centerPlayIcon?.visibility = View.VISIBLE
+        }
+        // playAt 已按当前模式预加载下一条（随机预选已清），对齐完成
+    }
+
     private fun setupBackPressed() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (currentAuthorId != null || currentKeyword != null || currentCateId != null) {
-                    currentCateId = null
-                    currentCateName = null
-                    currentAuthorId = null
-                    currentAuthorName = null
-                    currentKeyword = null
-                    reloadFeed()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                // 弹层/对话框在 Activity 之上先消费返回，不会走到这里
+                val action = BackNavigation.decide(
+                    stackEmpty = backStack.isEmpty,
+                    hasFilter = hasFilter(),
+                    isAllTab = currentType == null,
+                    fromAuthors = fromAuthors,
+                    doubleBack = doubleBackExit,
+                    nowMs = System.currentTimeMillis()
+                )
+                AppLogger.i("Nav", "返回 action=$action depth=${backStack.size}")
+                when (action) {
+                    BackAction.POP_SNAPSHOT -> {
+                        doubleBackExit.reset()
+                        backStack.pop()?.let { restoreSnapshot(it) }
+                    }
+                    BackAction.CLEAR_FILTER -> {
+                        doubleBackExit.reset()
+                        currentCateId = null
+                        currentCateName = null
+                        currentAuthorId = null
+                        currentAuthorName = null
+                        currentKeyword = null
+                        reloadFeed()
+                    }
+                    BackAction.SWITCH_TO_ALL_TAB -> {
+                        doubleBackExit.reset()
+                        // 走页签监听：清筛选+清栈+reload 全部
+                        tabs.getTabAt(0)?.select()
+                    }
+                    BackAction.RETURN_TO_AUTHORS -> finish()
+                    BackAction.TOAST_EXIT_HINT ->
+                        Toast.makeText(
+                            this@MainActivity, "再按一次退出", Toast.LENGTH_SHORT
+                        ).show()
+                    BackAction.EXIT -> finish()
                 }
             }
         })
@@ -490,6 +628,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         AlertDialog.Builder(this)
             .setTitle("选择收藏夹")
             .setItems(labels.toTypedArray()) { _, which ->
+                pushSnapshot("收藏夹")
                 currentType = "custom"
                 if (which == 0) {
                     currentCateId = null
@@ -505,6 +644,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
                     "Feed",
                     "选择收藏夹 cateId=${currentCateId ?: "全部"} name=${currentCateName ?: "-"}"
                 )
+                val customIndex = categories.indexOfFirst { it.type == "custom" }
+                if (customIndex >= 0 && tabs.selectedTabPosition != customIndex) {
+                    suppressTabListener = true
+                    tabs.getTabAt(customIndex)?.select()
+                    suppressTabListener = false
+                }
                 reloadFeed()
             }
             .show()
@@ -562,6 +707,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
             .setView(input)
             .setPositiveButton("搜索") { _, _ ->
                 val keyword = input.text.toString().trim()
+                if (keyword.ifBlank { null } != currentKeyword || hasFilter()) {
+                    pushSnapshot("搜索")
+                }
                 currentKeyword = keyword.ifBlank { null }
                 currentAuthorId = null
                 currentAuthorName = null
@@ -841,16 +989,22 @@ class MainActivity : AppCompatActivity(), FeedActions {
             if (userPaused) View.VISIBLE else View.GONE
     }
 
-    override fun onAuthorClick(item: FeedItem) {
+    override fun onAuthorClick(item: FeedItem) = showAuthorSheet(item, underDialog = null)
+
+    /**
+     * 弹博主视频列表。underDialog 非空时（从详情页进来）详情不关、压在弹层下面，
+     * 返回/关闭弹层先回详情；点选播放时才把详情一起关掉。
+     */
+    private fun showAuthorSheet(item: FeedItem, underDialog: BottomSheetDialog?) {
         if (item.authorId.isBlank()) {
             Toast.makeText(this, "这位博主没有可用的 ID", Toast.LENGTH_SHORT).show()
             return
         }
-        // 先弹博主视频列表，点某一条才切换播放；关掉弹层当前视频不受影响
         AuthorVideosSheet(
             this, api, item.authorId, item.author,
             item.avatarUrl.ifBlank { api.avatarUrl(item.id) }
         ) { items, index, authorTotal, authorNextPage ->
+            underDialog?.dismiss()
             playAuthorSelection(item, items, index, authorTotal, authorNextPage)
         }.show()
     }
@@ -869,6 +1023,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         ) {
             return // 就是正在播的这条，不打断
         }
+        pushSnapshot("博主点选")
         endBoost()
         loadGeneration++ // 作废在途的旧信息流请求
         loading = false
@@ -989,8 +1144,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
             authorButton.visibility = View.GONE
         } else {
             authorButton.setOnClickListener {
-                dialog.dismiss()
-                onAuthorClick(item)
+                // 详情不关：博主列表弹层叠在上面，返回先回详情
+                showAuthorSheet(item, underDialog = dialog)
             }
         }
         dialog.show()
@@ -1108,5 +1263,6 @@ class MainActivity : AppCompatActivity(), FeedActions {
         const val EXTRA_AUTHOR_ID = "extra_author_id"
         const val EXTRA_AUTHOR_NAME = "extra_author_name"
         const val EXTRA_VIDEO_ID = "extra_video_id"
+        const val EXTRA_FROM_AUTHORS = "extra_from_authors"
     }
 }

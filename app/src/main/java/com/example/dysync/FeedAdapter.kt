@@ -54,6 +54,9 @@ class FeedAdapter(
         return fresh.size
     }
 
+    /** 当前全部条目的拷贝，用于返回快照。 */
+    fun snapshotItems(): List<FeedItem> = items.toList()
+
     fun itemAt(position: Int): FeedItem? = items.getOrNull(position)
     fun indexOfId(id: String): Int = items.indexOfFirst { it.id == id }
     fun size(): Int = items.size
