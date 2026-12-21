@@ -2,6 +2,7 @@ package com.example.dysync
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -183,6 +184,20 @@ class ApiParserTest {
         assertFalse(ApiParser.isBridgeHealth("""{"code":0,"data":{"status":"ok"}}"""))
         assertFalse(ApiParser.isBridgeHealth("""{"code":404,"message":"not found"}"""))
         assertFalse(ApiParser.isBridgeHealth("not json"))
+    }
+
+    @Test
+    fun bridgeHealthTotalVideos_extractsCountForTestConnection() {
+        assertEquals(
+            55972L,
+            ApiParser.bridgeHealthTotalVideos(
+                """{"code":0,"data":{"status":"ok","version":"0.1.0","upstream":"ok","totalVideos":55972}}"""
+            )
+        )
+        // 非 bridge 一律 null，设置页据此回退直连检查
+        assertNull(ApiParser.bridgeHealthTotalVideos("<!DOCTYPE html><html></html>"))
+        assertNull(ApiParser.bridgeHealthTotalVideos("""{"code":404,"message":"not found"}"""))
+        assertNull(ApiParser.bridgeHealthTotalVideos("""{"code":0,"data":{"status":"ok"}}"""))
     }
 
     @Test
