@@ -469,6 +469,18 @@ object MediaUrls {
         return absolute + sep + "token=" + encodeQueryValue(token)
     }
 
+    /**
+     * 头像地址加版本参数：bridge 旧版把上游 SPA 网页当头像缓存并带了
+     * Cache-Control，Coil/OkHttp 可能继续用那份坏缓存；换 URL 绕开。
+     * 只处理本服务器的 /avatar 地址，第三方 CDN 不动。
+     */
+    fun withAvatarVersion(url: String, baseUrl: String): String {
+        if (url.isBlank() || !url.startsWith(baseUrl.trimEnd('/'))) return url
+        if (!url.contains("/avatar") || url.contains("v=")) return url
+        val sep = if (url.contains('?')) "&" else "?"
+        return url + sep + "v=2"
+    }
+
     /** JWT 只含 URL 安全字符，这里仍做保守编码，空格用 %20 而不是 +。 */
     private fun encodeQueryValue(value: String): String {
         val sb = StringBuilder()
@@ -544,7 +556,7 @@ class ApiClient(context: Context) {
         else "$baseUrl/api/video/cover/$videoId"
 
     fun avatarUrl(videoId: String): String =
-        if (isBridge) mediaUrl("/api/video/$videoId/avatar")
+        if (isBridge) MediaUrls.withAvatarVersion(mediaUrl("/api/video/$videoId/avatar"), baseUrl)
         else "$baseUrl/api/video/avatar/$videoId"
 
     /** 把 bridge 条目里的相对媒体路径解析成可直接加载的绝对地址（带 token）。 */
@@ -553,7 +565,9 @@ class ApiClient(context: Context) {
         val token = SessionStore.token(appContext)
         return item.copy(
             coverUrl = MediaUrls.resolve(baseUrl, item.coverUrl, token, bridge = true),
-            avatarUrl = MediaUrls.resolve(baseUrl, item.avatarUrl, token, bridge = true),
+            avatarUrl = MediaUrls.withAvatarVersion(
+                MediaUrls.resolve(baseUrl, item.avatarUrl, token, bridge = true), baseUrl
+            ),
             playUrl = MediaUrls.resolve(baseUrl, item.playUrl, token, bridge = true)
         )
     }
@@ -840,8 +854,10 @@ class ApiClient(context: Context) {
                     page.copy(
                         items = page.items.map { author ->
                             author.copy(
-                                avatarUrl = MediaUrls.resolve(
-                                    baseUrl, author.avatarUrl, token, bridge = true
+                                avatarUrl = MediaUrls.withAvatarVersion(
+                                    MediaUrls.resolve(
+                                        baseUrl, author.avatarUrl, token, bridge = true
+                                    ), baseUrl
                                 )
                             )
                         }

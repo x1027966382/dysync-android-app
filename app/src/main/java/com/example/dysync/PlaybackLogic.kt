@@ -63,11 +63,64 @@ enum class PlaybackMode(val storageValue: String, val label: String) {
     }
 }
 
+/** 当前视频播完（ENDED）后要执行的动作。 */
+sealed interface EndedAction {
+    /** 单曲循环：回到开头重播当前条。 */
+    data object Replay : EndedAction
+
+    /** 跳到指定位置播放（随机/顺序下一条）。 */
+    data class GoTo(val position: Int) : EndedAction
+
+    /** 已在已加载列表末尾但服务端还有更多：先加载下一页，加载完再前进。 */
+    data object LoadMoreThenNext : EndedAction
+
+    /** 没有下一条，停住。 */
+    data object Stop : EndedAction
+}
+
 object PlaybackModeLogic {
 
     /**
-     * 当前视频播放结束时应跳到的位置；返回 null 表示不跳转
-     * （单曲循环由播放器 repeat 处理，顺序播放到末尾停住）。
+     * 播完决策（纯逻辑）：三种模式都由 ENDED 事件统一处理，
+     * 不再依赖 ExoPlayer repeatMode（REPEAT_MODE_ONE 会吞掉 ENDED，
+     * 且预加载播放器切换时 repeat 状态容易与模式不一致，用户感知为“按钮没作用”）。
+     * [hasMore] 表示服务端还有未加载的条目。
+     */
+    fun onEnded(
+        mode: PlaybackMode,
+        current: Int,
+        size: Int,
+        hasMore: Boolean,
+        random: Random = Random.Default
+    ): EndedAction {
+        if (size <= 0 || current !in 0 until size) return EndedAction.Stop
+        return when (mode) {
+            PlaybackMode.LOOP -> EndedAction.Replay
+            PlaybackMode.SEQUENTIAL -> when {
+                current + 1 < size -> EndedAction.GoTo(current + 1)
+                hasMore -> EndedAction.LoadMoreThenNext
+                else -> EndedAction.Stop
+            }
+            PlaybackMode.RANDOM -> {
+                val target = nextPosition(mode, current, size, random)
+                when {
+                    target != null -> EndedAction.GoTo(target)
+                    hasMore -> EndedAction.LoadMoreThenNext
+                    else -> EndedAction.Replay
+                }
+            }
+        }
+    }
+
+    /**
+     * 随机模式下用户上滑（手动下一条）时应跳到的位置：
+     * 在已加载列表里随机选一条（不与当前重复）；列表太小时返回 null 走正常相邻切换。
+     */
+    fun randomSwipeTarget(current: Int, size: Int, random: Random = Random.Default): Int? =
+        if (size > 2) nextPosition(PlaybackMode.RANDOM, current, size, random) else null
+
+    /**
+     * 当前视频播放结束时应跳到的位置；返回 null 表示不跳转。
      * 随机模式保证不与当前条目重复（列表多于 1 条时）。
      */
     fun nextPosition(

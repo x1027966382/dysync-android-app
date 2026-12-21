@@ -100,6 +100,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private var total = 0
     private var loading = false
     private var loadGeneration = 0
+    private var feedPageSize = 20
+    /** 顺序模式播到已加载末尾、等下一页加载完再自动前进。 */
+    private var pendingAdvanceAfterLoad = false
+    /** 程序跳转（播完切换/博主点选）的目标页，避免被随机上滑逻辑误判为手动滑动。 */
+    private var programmaticTarget = -1
+    /** 从博主列表点选进来要定位播放的视频 id（可能不在第一页）。 */
+    private var pendingStartVideoId: String? = null
+    private var pendingStartPagesLeft = 0
 
     // 播放器：两个实例轮换，当前播放 + 下一条预加载
     private var players = mutableListOf<ExoPlayer>()
@@ -188,6 +196,25 @@ class MainActivity : AppCompatActivity(), FeedActions {
         pager.adapter = adapter
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
+                val wasProgrammatic = programmaticTarget != -1
+                if (wasProgrammatic) programmaticTarget = -1
+                // 随机模式手动上滑也随机跳一条（下滑回看仍是相邻上一条）
+                if (playbackMode == PlaybackMode.RANDOM && !wasProgrammatic &&
+                    currentPosition >= 0 && position == currentPosition + 1
+                ) {
+                    val target = PlaybackModeLogic.randomSwipeTarget(
+                        currentPosition, adapter.size()
+                    )
+                    if (target != null && target != position) {
+                        AppLogger.i(
+                            "Player",
+                            "随机上滑 from=$currentPosition to=$target id=${adapter.itemAt(target)?.id}"
+                        )
+                        nextRandomPosition = -1
+                        jumpTo(target)
+                        return
+                    }
+                }
                 playAt(position)
                 if (position >= adapter.size() - 5) loadNextPage()
             }
@@ -225,10 +252,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
         }
         stateRetry.setOnClickListener { reloadFeed() }
 
-        // 从博主页点进来的作者信息流
+        // 从博主页点进来的作者信息流（可能带点选的视频 id）
         intent.getStringExtra(EXTRA_AUTHOR_ID)?.let { authorId ->
             currentAuthorId = authorId
             currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
+            pendingStartVideoId = intent.getStringExtra(EXTRA_VIDEO_ID)
+            pendingStartPagesLeft = if (pendingStartVideoId != null) 10 else 0
         }
 
         ContextCompat.registerReceiver(
@@ -239,7 +268,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         )
         initPlayers()
         loadSummary()
-        reloadFeed()
+        reloadFeed(keepPendingStart = true)
         setupBackPressed()
     }
 
@@ -250,8 +279,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
         intent.getStringExtra(EXTRA_AUTHOR_ID)?.let { authorId ->
             currentAuthorId = authorId
             currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
+            pendingStartVideoId = intent.getStringExtra(EXTRA_VIDEO_ID)
+            pendingStartPagesLeft = if (pendingStartVideoId != null) 10 else 0
             currentKeyword = null
-            reloadFeed()
+            reloadFeed(keepPendingStart = true)
         }
     }
 
@@ -300,9 +331,16 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private fun currentOrder(): String =
         if (currentType == null && currentAuthorId == null && currentKeyword == null) "random" else "latest"
 
-    private fun reloadFeed() {
+    private fun reloadFeed(keepPendingStart: Boolean = false) {
         endBoost()
         nextRandomPosition = -1
+        pendingAdvanceAfterLoad = false
+        if (!keepPendingStart) {
+            pendingStartVideoId = null
+            pendingStartPagesLeft = 0
+        }
+        programmaticTarget = -1
+        feedPageSize = 20
         loadGeneration++
         nextPage = 1
         total = 0
@@ -324,6 +362,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         api.feed(
             type = currentType, authorId = currentAuthorId, keyword = currentKeyword,
             order = currentOrder(), seed = seed, pageIndex = page,
+            pageSize = feedPageSize,
             authorName = currentAuthorName, cateId = currentCateId
         ) { result ->
             runOnUiThread {
@@ -339,18 +378,73 @@ class MainActivity : AppCompatActivity(), FeedActions {
                     if (replace) {
                         adapter.setItems(feedPage.items)
                         if (feedPage.items.isEmpty()) {
+                            pendingStartVideoId = null
                             showState(loading = false, message = "这里还没有视频\n先去管理页同步一些抖音视频吧", retry = true)
-                        } else {
+                        } else if (!handlePendingStart()) {
                             hideState()
+                            programmaticTarget = 0
                             pager.setCurrentItem(0, false)
                             playAt(0)
                         }
                     } else {
+                        val sizeBefore = adapter.size()
                         adapter.appendItems(feedPage.items)
+                        if (pendingAdvanceAfterLoad) {
+                            if (adapter.size() > sizeBefore &&
+                                currentPosition + 1 < adapter.size()
+                            ) {
+                                pendingAdvanceAfterLoad = false
+                                AppLogger.i("Player", "下一页加载完成，顺序前进 to=${currentPosition + 1}")
+                                jumpTo(currentPosition + 1)
+                            } else if (adapter.size() < total) {
+                                // 本页全是重复条目（旧版分页常见），继续拉下一页
+                                loadNextPage()
+                            } else {
+                                pendingAdvanceAfterLoad = false
+                            }
+                        } else {
+                            handlePendingStart()
+                        }
                     }
                 }.onFailure { e -> handleApiError(e, replace) }
             }
         }
+    }
+
+    /** 程序跳转到某条并播放；相邻位置平滑滚动，远距离直接切避免中间条目误播。 */
+    private fun jumpTo(position: Int) {
+        if (position !in 0 until adapter.size()) return
+        // 已在目标页时 setCurrentItem 不触发回调，设标志会残留误伤下一次手动滑动
+        programmaticTarget = if (position == pager.currentItem) -1 else position
+        pager.setCurrentItem(position, kotlin.math.abs(position - currentPosition) == 1)
+        playAt(position)
+        if (position >= adapter.size() - 5) loadNextPage()
+    }
+
+    /**
+     * 博主列表点选定位：目标在已加载列表里就跳过去播；
+     * 不在就继续翻页找（最多 10 页），找不到则从第一条播。
+     * 返回 true 表示已接管（跳转或继续加载中），调用方不要再默认播第一条。
+     */
+    private fun handlePendingStart(): Boolean {
+        val targetId = pendingStartVideoId ?: return false
+        val index = adapter.indexOfId(targetId)
+        if (index >= 0) {
+            pendingStartVideoId = null
+            hideState()
+            AppLogger.i("Feed", "博主点选定位 id=$targetId index=$index")
+            jumpTo(index)
+            return true
+        }
+        if (pendingStartPagesLeft > 0 && adapter.size() < total) {
+            pendingStartPagesLeft--
+            showState(loading = true, message = "定位视频中…")
+            loadNextPage()
+            return true
+        }
+        pendingStartVideoId = null
+        AppLogger.w("Feed", "博主点选视频未找到 id=$targetId，从第一条播放")
+        return false
     }
 
     private fun loadSummary() {
@@ -417,6 +511,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     private fun handleApiError(e: Throwable, replace: Boolean) {
+        pendingAdvanceAfterLoad = false
+        pendingStartVideoId = null
         AppLogger.e("Feed", "加载失败 replace=$replace: ${e.message}")
         if ((e as? ApiException)?.unauthorized == true) {
             SessionStore.clearSession(this)
@@ -493,7 +589,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 .setLoadControl(loadControl)
                 .build()
                 .apply {
-                    repeatMode = repeatModeFor(playbackMode)
+                    // 不用 REPEAT_MODE_ONE：它会吞掉 ENDED 事件，三种模式统一在
+                    // onCurrentVideoEnded 里处理（循环=seek 回开头重播）
+                    repeatMode = Player.REPEAT_MODE_OFF
                     addListener(playerListener(this))
                 }
         }.toMutableList()
@@ -593,31 +691,48 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentPlayer.playWhenReady = true
         currentPlayer.play()
 
-        // 预加载下一条：随机模式预加载预先选好的随机条目，其余模式预加载顺序下一条
+        preloadNext()
+    }
+
+    /**
+     * 按当前模式预加载“播完要播的那条”：随机模式预先选好随机条目，
+     * 顺序模式预加载下一条，循环模式不需要预加载。
+     * 切换模式时也调用，让新模式立刻生效而不是等播完才现选。
+     */
+    private fun preloadNext() {
+        val position = currentPosition
+        if (position < 0 || players.isEmpty()) return
         val preloadPosition = when (playbackMode) {
             PlaybackMode.RANDOM -> {
-                if (nextRandomPosition == position || nextRandomPosition !in 0 until adapter.size()) {
+                if (nextRandomPosition == position ||
+                    nextRandomPosition !in 0 until adapter.size()
+                ) {
                     nextRandomPosition = PlaybackModeLogic.nextPosition(
                         PlaybackMode.RANDOM, position, adapter.size()
                     ) ?: -1
                 }
+                // 随机池太小就顺手多拉一页，扩大随机范围
+                if (adapter.size() < total) loadNextPage()
                 nextRandomPosition
             }
-            else -> position + 1
+            PlaybackMode.SEQUENTIAL -> position + 1
+            PlaybackMode.LOOP -> -1
         }
-        // 随机池太小就顺手多拉一页，扩大随机范围
-        if (playbackMode == PlaybackMode.RANDOM && adapter.size() < total) loadNextPage()
-        adapter.itemAt(preloadPosition)?.let { next ->
-            if (playerItemIds[preloadPlayer] != next.id ||
-                preloadPlayer.playbackState == Player.STATE_IDLE
-            ) {
-                preloadPlayer.pause()
-                preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next)))
-                playerItemIds[preloadPlayer] = next.id
-                preloadPlayer.volume = 0f
-                preloadPlayer.playWhenReady = false
-                preloadPlayer.prepare()
-            }
+        val next = adapter.itemAt(preloadPosition) ?: return
+        if (playerItemIds[preloadPlayer] != next.id ||
+            preloadPlayer.playbackState == Player.STATE_IDLE
+        ) {
+            preloadPlayer.pause()
+            preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next)))
+            playerItemIds[preloadPlayer] = next.id
+            preloadPlayer.volume = 0f
+            preloadPlayer.playWhenReady = false
+            preloadPlayer.repeatMode = Player.REPEAT_MODE_OFF
+            preloadPlayer.prepare()
+            AppLogger.d(
+                "Player",
+                "预加载 mode=${playbackMode.label} pos=$preloadPosition id=${next.id}"
+            )
         }
     }
 
@@ -643,11 +758,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private fun applyPlaybackSettings(player: ExoPlayer) {
         player.setPlaybackSpeed(speedState.effectiveSpeed)
         player.volume = if (muted) 0f else 1f
-        player.repeatMode = repeatModeFor(playbackMode)
+        player.repeatMode = Player.REPEAT_MODE_OFF
     }
-
-    private fun repeatModeFor(mode: PlaybackMode): Int =
-        if (mode == PlaybackMode.LOOP) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
     /** 结束长按加速并恢复选定倍速；所有松手/切页/暂停路径都走这里。 */
     private fun endBoost() {
@@ -657,39 +769,42 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentHolder()?.boostIndicator?.visibility = View.GONE
     }
 
-    /** 非循环模式下当前视频播完：随机跳一条或顺序下一条。 */
+    /** 当前视频播完：循环重播 / 随机跳一条 / 顺序下一条（末尾自动加载下一页）。 */
     private fun onCurrentVideoEnded() {
         if (userPaused || currentPosition < 0) return
-        val target = when (playbackMode) {
-            PlaybackMode.LOOP -> null
-            PlaybackMode.RANDOM ->
-                if (nextRandomPosition in 0 until adapter.size() &&
-                    nextRandomPosition != currentPosition
-                ) {
-                    nextRandomPosition
-                } else {
-                    PlaybackModeLogic.nextPosition(
-                        PlaybackMode.RANDOM, currentPosition, adapter.size()
-                    )
-                }
-            PlaybackMode.SEQUENTIAL -> {
-                val next = PlaybackModeLogic.nextPosition(
-                    PlaybackMode.SEQUENTIAL, currentPosition, adapter.size()
-                )
-                if (next == null && adapter.size() < total) loadNextPage()
-                next
-            }
-        }
-        if (target != null) {
-            AppLogger.i(
-                "Player",
-                "播完自动切换 mode=${playbackMode.label} from=$currentPosition to=$target " +
-                    "id=${adapter.itemAt(target)?.id}"
+        val hasMore = total > 0 && adapter.size() < total
+        // 随机模式优先用已预加载的那条，保证播完无缝切换
+        val action = if (playbackMode == PlaybackMode.RANDOM &&
+            nextRandomPosition in 0 until adapter.size() &&
+            nextRandomPosition != currentPosition
+        ) {
+            EndedAction.GoTo(nextRandomPosition)
+        } else {
+            PlaybackModeLogic.onEnded(
+                playbackMode, currentPosition, adapter.size(), hasMore
             )
-            nextRandomPosition = -1
-            pager.setCurrentItem(target, true)
-        } else if (playbackMode != PlaybackMode.LOOP) {
-            AppLogger.w("Player", "播完无下一条 mode=${playbackMode.label} pos=$currentPosition size=${adapter.size()} total=$total")
+        }
+        AppLogger.i(
+            "Player",
+            "播完 mode=${playbackMode.label} pos=$currentPosition size=${adapter.size()} " +
+                "total=$total action=$action"
+        )
+        when (action) {
+            EndedAction.Replay -> {
+                currentPlayer.seekTo(0)
+                currentPlayer.playWhenReady = true
+                currentPlayer.play()
+            }
+            is EndedAction.GoTo -> {
+                nextRandomPosition = -1
+                jumpTo(action.position)
+            }
+            EndedAction.LoadMoreThenNext -> {
+                pendingAdvanceAfterLoad = true
+                if (!loading) loadNextPage() else AppLogger.d("Player", "等当前分页加载完成再前进")
+            }
+            EndedAction.Stop ->
+                AppLogger.w("Player", "播完无下一条 mode=${playbackMode.label} pos=$currentPosition")
         }
     }
 
@@ -727,13 +842,57 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     override fun onAuthorClick(item: FeedItem) {
-        if (item.authorId.isBlank() || item.authorId == currentAuthorId) return
-        currentAuthorId = item.authorId
-        currentAuthorName = item.author
-        currentKeyword = null
+        if (item.authorId.isBlank()) {
+            Toast.makeText(this, "这位博主没有可用的 ID", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 先弹博主视频列表，点某一条才切换播放；关掉弹层当前视频不受影响
+        AuthorVideosSheet(
+            this, api, item.authorId, item.author,
+            item.avatarUrl.ifBlank { api.avatarUrl(item.id) }
+        ) { items, index, authorTotal, authorNextPage ->
+            playAuthorSelection(item, items, index, authorTotal, authorNextPage)
+        }.show()
+    }
+
+    /** 博主列表点选后：信息流切到该博主，定位到点选条目播放，之后可继续上下滑/分页。 */
+    private fun playAuthorSelection(
+        authorItem: FeedItem,
+        items: List<FeedItem>,
+        index: Int,
+        authorTotal: Int,
+        authorNextPage: Int
+    ) {
+        val selected = items.getOrNull(index) ?: return
+        if (selected.id == adapter.itemAt(currentPosition)?.id &&
+            currentAuthorId == authorItem.authorId
+        ) {
+            return // 就是正在播的这条，不打断
+        }
+        endBoost()
+        loadGeneration++ // 作废在途的旧信息流请求
+        loading = false
+        pendingAdvanceAfterLoad = false
+        pendingStartVideoId = null
+        nextRandomPosition = -1
+        currentType = null
         currentCateId = null
         currentCateName = null
-        reloadFeed()
+        currentKeyword = null
+        currentAuthorId = authorItem.authorId
+        currentAuthorName = authorItem.author
+        feedPageSize = 30 // 与弹层分页一致，后续 loadNextPage 页码才对得上
+        total = authorTotal
+        nextPage = authorNextPage
+        currentPosition = -1
+        adapter.setItems(items)
+        updateFeedTitle()
+        hideState()
+        AppLogger.i(
+            "Feed",
+            "切换博主信息流 author=${authorItem.author} index=$index id=${selected.id} total=$authorTotal"
+        )
+        jumpTo(index)
     }
 
     override fun onDownload(item: FeedItem) {
@@ -768,17 +927,17 @@ class MainActivity : AppCompatActivity(), FeedActions {
             .putString(PREF_PLAYBACK_MODE, playbackMode.storageValue).apply()
         adapter.modeLabel = playbackMode.label
         nextRandomPosition = -1
-        players.forEach { it.repeatMode = repeatModeFor(playbackMode) }
+        players.forEach { it.repeatMode = Player.REPEAT_MODE_OFF }
         currentHolder()?.modeButton?.text = playbackMode.label
         AppLogger.i("Player", "播放模式切换 -> ${playbackMode.label}")
         val message = when (playbackMode) {
-            PlaybackMode.LOOP -> "单曲循环"
-            PlaybackMode.RANDOM -> "随机播放"
-            PlaybackMode.SEQUENTIAL -> "顺序播放"
+            PlaybackMode.LOOP -> "单曲循环：播完重播当前条"
+            PlaybackMode.RANDOM -> "随机播放：播完/上滑随机下一条"
+            PlaybackMode.SEQUENTIAL -> "顺序播放：播完自动下一条"
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        // 切到随机/顺序时按新模式预加载下一条（复用 playAt 的预加载逻辑需切页，
-        // 这里只清掉随机目标，播完跳转时现选也来得及）
+        // 立刻按新模式预加载播完要播的那条，切换马上生效
+        preloadNext()
     }
 
     override fun onDetailClick(item: FeedItem) {
@@ -948,5 +1107,6 @@ class MainActivity : AppCompatActivity(), FeedActions {
         private const val PREF_PLAYBACK_MODE = "playback_mode"
         const val EXTRA_AUTHOR_ID = "extra_author_id"
         const val EXTRA_AUTHOR_NAME = "extra_author_name"
+        const val EXTRA_VIDEO_ID = "extra_video_id"
     }
 }

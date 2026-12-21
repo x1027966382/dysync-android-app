@@ -12,7 +12,6 @@ import android.widget.TextView
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
-import coil.transform.CircleCropTransformation
 
 interface FeedActions {
     fun onTogglePlay()
@@ -56,6 +55,7 @@ class FeedAdapter(
     }
 
     fun itemAt(position: Int): FeedItem? = items.getOrNull(position)
+    fun indexOfId(id: String): Int = items.indexOfFirst { it.id == id }
     fun size(): Int = items.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FeedViewHolder {
@@ -178,9 +178,11 @@ class FeedAdapter(
             coverImage.load(item.coverUrl.ifBlank { api.coverUrl(item.id) }) {
                 crossfade(true)
             }
-            avatarImage.load(item.avatarUrl.ifBlank { api.avatarUrl(item.id) }) {
-                transformations(CircleCropTransformation())
-            }
+            AvatarImage.load(
+                avatarImage,
+                item.avatarUrl.ifBlank { api.avatarUrl(item.id) },
+                item.author
+            )
         }
 
         fun unbind() {
