@@ -113,10 +113,18 @@ object DetailFormat {
         return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
     }
 
-    /** 服务端时间 "2026-12-01T20:30:00" -> "2026-12-01 20:30"；空返回“未知”。 */
+    /**
+     * 服务端时间 -> "2026-12-01 20:30"；空返回“未知”。
+     * 直连是 ISO 字符串 "2026-12-01T20:30:00"，bridge 是 epoch 毫秒数字字符串。
+     */
     fun dateTime(raw: String): String {
         val text = raw.trim()
-        if (text.isBlank()) return "未知"
+        if (text.isBlank() || text == "0") return "未知"
+        text.toLongOrNull()?.let { epoch ->
+            val ms = if (epoch > 10_000_000_000L) epoch else epoch * 1000
+            return java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                .format(java.util.Date(ms))
+        }
         val normalized = text.replace('T', ' ')
         // 去掉秒和小数部分，只保留到分钟
         val minutePart = normalized.substringBeforeLast(':', normalized)

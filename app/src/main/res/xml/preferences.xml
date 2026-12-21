@@ -9,7 +9,7 @@
         <EditTextPreference
             android:key="target_url"
             android:title="服务器地址"
-            android:summary="抖小云服务地址，播放与管理共用"
+            android:summary="bridge 中间层（:10202）或抖小云（:10101），登录时自动识别模式"
             android:dialogTitle="输入目标地址"
             android:inputType="textUri"
             android:defaultValue="http://192.168.5.9:10101"
@@ -40,6 +40,12 @@
             android:defaultValue="7890"
             app:useSimpleSummaryProvider="true"
             android:enabled="false" />
+
+        <Preference
+            android:key="pref_server_mode"
+            android:title="服务器模式"
+            android:summary="—"
+            android:selectable="false" />
 
         <Preference
             android:key="pref_test_connection"

@@ -33,8 +33,13 @@ class LoginActivity : AppCompatActivity() {
         progress = findViewById(R.id.loginProgress)
         errorText = findViewById(R.id.loginError)
 
-        serverInput.setText(SessionStore.baseUrl(this))
-        usernameInput.setText(SessionStore.userName(this) ?: "douyin")
+        val savedBaseUrl = SessionStore.baseUrl(this)
+        serverInput.setText(savedBaseUrl)
+        // 上次是 bridge 模式且没存账号时默认 admin（ADMIN_USER 常见值），直连默认 douyin
+        val defaultUser = if (
+            SessionStore.serverMode(this, savedBaseUrl) == ServerMode.BRIDGE
+        ) "admin" else "douyin"
+        usernameInput.setText(SessionStore.userName(this) ?: defaultUser)
 
         loginButton.setOnClickListener { doLogin() }
         passwordInput.setOnEditorActionListener { _, _, _ -> doLogin(); true }
@@ -78,8 +83,13 @@ class LoginActivity : AppCompatActivity() {
             runOnUiThread {
                 loginInFlight.set(false)
                 setLoading(false)
-                result.onSuccess { (token, userName) ->
-                    SessionStore.saveSession(this, token, userName.ifBlank { username })
+                result.onSuccess { login ->
+                    SessionStore.saveSession(
+                        this, login.token, login.userName.ifBlank { username }
+                    )
+                    android.widget.Toast.makeText(
+                        this, "已连接：${login.mode.label}", android.widget.Toast.LENGTH_SHORT
+                    ).show()
                     openFeed()
                 }.onFailure { e ->
                     showError(e.message ?: "登录失败")

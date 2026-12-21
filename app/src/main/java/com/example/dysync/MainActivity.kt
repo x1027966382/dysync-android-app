@@ -52,14 +52,29 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     private data class Category(val label: String, val type: String?)
 
-    private val categories = listOf(
-        Category("全部", null),
-        Category("喜欢", "favorite"),
-        Category("收藏", "collect"),
-        Category("关注", "follow"),
-        Category("合集", "mix"),
-        Category("短剧", "series")
-    )
+    // bridge 模式多一个「收藏夹」页签（自定义收藏夹 type=custom，
+    // 长按页签可选单个收藏夹）；直连旧版拿不到自定义收藏夹，不显示。
+    private val categories: List<Category>
+        get() = if (::api.isInitialized && api.isBridge) {
+            listOf(
+                Category("全部", null),
+                Category("喜欢", "favorite"),
+                Category("收藏", "collect"),
+                Category("收藏夹", "custom"),
+                Category("关注", "follow"),
+                Category("合集", "mix"),
+                Category("短剧", "series")
+            )
+        } else {
+            listOf(
+                Category("全部", null),
+                Category("喜欢", "favorite"),
+                Category("收藏", "collect"),
+                Category("关注", "follow"),
+                Category("合集", "mix"),
+                Category("短剧", "series")
+            )
+        }
 
     private lateinit var api: ApiClient
     private lateinit var pager: ViewPager2
@@ -73,6 +88,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     // 当前筛选条件
     private var currentType: String? = null
+    /** bridge 单个收藏夹/合集/短剧筛选（长按收藏夹页签选择），null 表示该分类全部。 */
+    private var currentCateId: String? = null
+    private var currentCateName: String? = null
+    private var summaryCollections: List<CollectionItem> = emptyList()
     private var currentAuthorId: String? = null
     private var currentAuthorName: String? = null
     private var currentKeyword: String? = null
@@ -178,6 +197,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 currentType = categories[tab.position].type
+                currentCateId = null
+                currentCateName = null
                 currentAuthorId = null
                 currentAuthorName = null
                 currentKeyword = null
@@ -259,7 +280,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private fun setupBackPressed() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (currentAuthorId != null || currentKeyword != null) {
+                if (currentAuthorId != null || currentKeyword != null || currentCateId != null) {
+                    currentCateId = null
+                    currentCateName = null
                     currentAuthorId = null
                     currentAuthorName = null
                     currentKeyword = null
@@ -301,7 +324,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         api.feed(
             type = currentType, authorId = currentAuthorId, keyword = currentKeyword,
             order = currentOrder(), seed = seed, pageIndex = page,
-            authorName = currentAuthorName
+            authorName = currentAuthorName, cateId = currentCateId
         ) { result ->
             runOnUiThread {
                 if (generation != loadGeneration) return@runOnUiThread
@@ -334,13 +357,63 @@ class MainActivity : AppCompatActivity(), FeedActions {
         api.summary { result ->
             runOnUiThread {
                 result.onSuccess { s ->
-                    val counts = listOf(s.total, s.favorite, s.collect, s.follow, s.mix, s.series)
+                    summaryCollections = s.collections
+                    val counts = mapOf(
+                        null to s.total, "favorite" to s.favorite, "collect" to s.collect,
+                        "custom" to s.customCollect, "follow" to s.follow,
+                        "mix" to s.mix, "series" to s.series
+                    )
                     categories.forEachIndexed { i, cat ->
-                        tabs.getTabAt(i)?.text = "${cat.label} ${counts[i]}"
+                        tabs.getTabAt(i)?.text = "${cat.label} ${counts[cat.type] ?: 0}"
                     }
+                    bindCollectionLongPress()
                 }
             }
         }
+    }
+
+    /** bridge：长按「收藏夹」页签弹出收藏夹列表，可只刷某一个收藏夹。 */
+    private fun bindCollectionLongPress() {
+        if (!api.isBridge) return
+        val customIndex = categories.indexOfFirst { it.type == "custom" }
+        if (customIndex < 0) return
+        val tabView = (tabs.getChildAt(0) as? android.view.ViewGroup)
+            ?.getChildAt(customIndex) ?: return
+        tabView.setOnLongClickListener {
+            showCollectionPicker()
+            true
+        }
+    }
+
+    private fun showCollectionPicker() {
+        val folders = summaryCollections.filter { it.type == 5 }
+        if (folders.isEmpty()) {
+            Toast.makeText(this, "暂无自定义收藏夹（等 bridge 同步完成）", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = listOf("全部收藏夹") +
+            folders.map { "${it.name.ifBlank { "未命名收藏夹" }}（${it.count}）" }
+        AlertDialog.Builder(this)
+            .setTitle("选择收藏夹")
+            .setItems(labels.toTypedArray()) { _, which ->
+                currentType = "custom"
+                if (which == 0) {
+                    currentCateId = null
+                    currentCateName = null
+                } else {
+                    currentCateId = folders[which - 1].id
+                    currentCateName = folders[which - 1].name
+                }
+                currentAuthorId = null
+                currentAuthorName = null
+                currentKeyword = null
+                AppLogger.i(
+                    "Feed",
+                    "选择收藏夹 cateId=${currentCateId ?: "全部"} name=${currentCateName ?: "-"}"
+                )
+                reloadFeed()
+            }
+            .show()
     }
 
     private fun handleApiError(e: Throwable, replace: Boolean) {
@@ -362,6 +435,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     private fun updateFeedTitle() {
         val title = when {
+            currentCateId != null -> "收藏夹：${currentCateName ?: currentCateId}"
             currentAuthorId != null -> "@${currentAuthorName ?: "博主"} 的视频"
             currentKeyword != null -> "搜索：$currentKeyword"
             else -> null
@@ -395,6 +469,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 currentKeyword = keyword.ifBlank { null }
                 currentAuthorId = null
                 currentAuthorName = null
+                currentCateId = null
+                currentCateName = null
                 reloadFeed()
             }
             .setNegativeButton("取消", null)
@@ -508,7 +584,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
             currentPlayer.pause()
             currentPlayerIndex = 1 - currentPlayerIndex
         } else {
-            currentPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(item.id)))
+            currentPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(item)))
             playerItemIds[currentPlayer] = item.id
             currentPlayer.prepare()
         }
@@ -536,7 +612,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 preloadPlayer.playbackState == Player.STATE_IDLE
             ) {
                 preloadPlayer.pause()
-                preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next.id)))
+                preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next)))
                 playerItemIds[preloadPlayer] = next.id
                 preloadPlayer.volume = 0f
                 preloadPlayer.playWhenReady = false
@@ -655,12 +731,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentAuthorId = item.authorId
         currentAuthorName = item.author
         currentKeyword = null
+        currentCateId = null
+        currentCateName = null
         reloadFeed()
     }
 
     override fun onDownload(item: FeedItem) {
         val fileName = "dysync-${item.id}.mp4"
-        val request = DownloadManager.Request(Uri.parse(api.playUrl(item.id))).apply {
+        val request = DownloadManager.Request(Uri.parse(api.playUrl(item))).apply {
             setTitle(item.title.ifBlank { fileName })
             setDescription("来自抖小云 · @${item.author}")
             setMimeType("video/mp4")
@@ -713,43 +791,29 @@ class MainActivity : AppCompatActivity(), FeedActions {
         dialog.setContentView(view)
         view.findViewById<TextView>(R.id.detailTitle).text =
             item.title.ifBlank { "（无标题）" }
-        val durationMs =
+        val playerDurationMs =
             if (adapter.itemAt(currentPosition)?.id == item.id && players.isNotEmpty()) {
                 currentPlayer.duration
             } else {
                 0L
             }
-        val rows = listOf(
-            "博主" to item.author.ifBlank { "未知" },
-            "分类" to item.typeName.ifBlank { "未知" },
-            "类型" to if (item.isImagePost) "图文合成视频" else "视频",
-            "发布时间" to DetailFormat.dateTime(item.createTime),
-            "同步时间" to DetailFormat.dateTime(item.syncTime),
-            "分辨率" to item.resolution.ifBlank { "未知" },
-            "时长" to DetailFormat.duration(durationMs),
-            "文件大小" to DetailFormat.fileSize(item.fileSize),
-            "视频ID" to item.id
-        )
         val container = view.findViewById<LinearLayout>(R.id.detailRows)
-        rows.forEach { (label, value) ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 6, 0, 6)
+        fillDetailRows(container, item, playerDurationMs)
+        // bridge 模式再拉一次详情接口补全字段（标签/收藏夹/宽高/时长）
+        if (api.isBridge) {
+            api.videoDetail(item.id) { result ->
+                runOnUiThread {
+                    result.onSuccess { detail ->
+                        if (dialog.isShowing) {
+                            view.findViewById<TextView>(R.id.detailTitle).text =
+                                detail.title.ifBlank { "（无标题）" }
+                            fillDetailRows(container, detail, playerDurationMs)
+                        }
+                    }.onFailure { e ->
+                        AppLogger.w("Feed", "视频详情接口失败 id=${item.id}: ${e.message}")
+                    }
+                }
             }
-            row.addView(TextView(this).apply {
-                text = label
-                setTextColor(0xFF9E9E9E.toInt())
-                textSize = 13f
-                layoutParams = LinearLayout.LayoutParams(96.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
-            })
-            row.addView(TextView(this).apply {
-                text = value
-                setTextColor(0xFFFFFFFF.toInt())
-                textSize = 13f
-                setTextIsSelectable(true)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            container.addView(row)
         }
         view.findViewById<View>(R.id.detailCopyTitle).setOnClickListener {
             copyToClipboard("视频标题", item.title)
@@ -771,6 +835,50 @@ class MainActivity : AppCompatActivity(), FeedActions {
             }
         }
         dialog.show()
+    }
+
+    private fun fillDetailRows(container: LinearLayout, item: FeedItem, playerDurationMs: Long) {
+        container.removeAllViews()
+        val durationMs = if (item.durationMs > 0) item.durationMs else playerDurationMs
+        val resolution = when {
+            item.width > 0 && item.height > 0 -> "${item.width}x${item.height}"
+            else -> item.resolution.ifBlank { "未知" }
+        }
+        val rows = mutableListOf(
+            "博主" to item.author.ifBlank { "未知" },
+            "分类" to item.typeName.ifBlank { "未知" }
+        )
+        if (item.cateName.isNotBlank()) rows.add("收藏夹/合集" to item.cateName)
+        if (item.tags.isNotEmpty()) rows.add("标签" to item.tags.joinToString("、"))
+        rows += listOf(
+            "类型" to if (item.isImagePost) "图文合成视频" else "视频",
+            "发布时间" to DetailFormat.dateTime(item.createTime),
+            "同步时间" to DetailFormat.dateTime(item.syncTime),
+            "分辨率" to resolution,
+            "时长" to DetailFormat.duration(durationMs),
+            "文件大小" to DetailFormat.fileSize(item.fileSize),
+            "视频ID" to item.id
+        )
+        rows.forEach { (label, value) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 6, 0, 6)
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                setTextColor(0xFF9E9E9E.toInt())
+                textSize = 13f
+                layoutParams = LinearLayout.LayoutParams(96.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+            row.addView(TextView(this).apply {
+                text = value
+                setTextColor(0xFFFFFFFF.toInt())
+                textSize = 13f
+                setTextIsSelectable(true)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            container.addView(row)
+        }
     }
 
     private fun Int.dp(): Int = (this * resources.displayMetrics.density).toInt()

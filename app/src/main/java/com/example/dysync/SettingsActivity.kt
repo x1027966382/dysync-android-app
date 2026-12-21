@@ -92,13 +92,32 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
 
+        val baseUrl = SessionStore.baseUrl(requireContext())
+        val mode = SessionStore.serverMode(requireContext(), baseUrl)
+        findPreference<Preference>("pref_server_mode")?.summary =
+            "${mode.label}（$baseUrl）" +
+                if (mode == ServerMode.DIRECT &&
+                    SessionStore.isLegacyServer(requireContext(), baseUrl)
+                ) " · 旧版兼容" else ""
+
         findPreference<Preference>("pref_account")?.summary =
-            SessionStore.userName(requireContext())?.let { "$it（${SessionStore.baseUrl(requireContext())}）" }
+            SessionStore.userName(requireContext())
+                ?.let { "$it（${mode.label} · $baseUrl）" }
                 ?: "未登录"
 
-        findPreference<Preference>("pref_open_web")?.setOnPreferenceClickListener {
-            startActivity(Intent(requireContext(), WebActivity::class.java))
-            true
+        // bridge 没有 Web 管理页，抖小云的同步配置仍要直连原地址在网页里改
+        findPreference<Preference>("pref_open_web")?.apply {
+            if (mode == ServerMode.BRIDGE) {
+                summary = "bridge 无 Web 管理页；同步配置请直连抖小云地址（:10101）操作"
+            }
+            setOnPreferenceClickListener {
+                if (mode == ServerMode.BRIDGE) {
+                    toast("bridge 没有 Web 管理页，同步配置请直连抖小云（:10101）")
+                } else {
+                    startActivity(Intent(requireContext(), WebActivity::class.java))
+                }
+                true
+            }
         }
 
         findPreference<Preference>("pref_logout")?.setOnPreferenceClickListener {

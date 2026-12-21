@@ -45,8 +45,10 @@
                 android:id="@+id/serverInput"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:hint="http://192.168.5.9:10202"
                 android:inputType="textUri"
-                android:textColor="@android:color/white" />
+                android:textColor="@android:color/white"
+                android:textColorHint="#666666" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.textfield.TextInputLayout
@@ -62,8 +64,10 @@
                 android:id="@+id/usernameInput"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:hint="bridge 填 ADMIN_USER，直连填 douyin"
                 android:inputType="text"
-                android:textColor="@android:color/white" />
+                android:textColor="@android:color/white"
+                android:textColorHint="#666666" />
         </com.google.android.material.textfield.TextInputLayout>
 
         <com.google.android.material.textfield.TextInputLayout
@@ -81,11 +85,19 @@
                 android:id="@+id/passwordInput"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="默认 douyin2026（改过密码填自己的）"
+                android:hint="bridge 填 ADMIN_PASS，直连填抖小云密码"
                 android:inputType="textPassword"
                 android:textColor="@android:color/white"
                 android:textColorHint="#666666" />
         </com.google.android.material.textfield.TextInputLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="连 dysync-bridge 中间层：地址填 http://&lt;NAS地址&gt;:10202，账号填部署时设置的 ADMIN_USER / ADMIN_PASS。直连抖小云：地址填 :10101，账号填抖小云账号。登录时自动识别模式。"
+            android:textColor="#888888"
+            android:textSize="12sp" />
 
         <Button
             android:id="@+id/loginButton"

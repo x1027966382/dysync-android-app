@@ -185,6 +185,7 @@ object DebugLogExport {
             "${info.versionName} (${info.versionCode})"
         }.getOrDefault("未知")
         val baseUrl = SessionStore.baseUrl(context)
+        val mode = SessionStore.serverMode(context, baseUrl)
         val legacy = SessionStore.isLegacyServer(context, baseUrl)
         val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         return buildString {
@@ -194,7 +195,10 @@ object DebugLogExport {
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("设备: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("服务器: $baseUrl")
-            appendLine("旧版服务端兼容模式: ${if (legacy) "是" else "否"}")
+            appendLine("服务器模式: ${mode.label}")
+            if (mode == ServerMode.DIRECT) {
+                appendLine("旧版服务端兼容模式: ${if (legacy) "是" else "否"}")
+            }
             appendLine("账号: ${SessionStore.userName(context) ?: "未登录"}")
             appendLine("==========================")
         }

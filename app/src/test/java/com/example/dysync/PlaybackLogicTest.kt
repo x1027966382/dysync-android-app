@@ -83,5 +83,9 @@ class PlaybackLogicTest {
         assertEquals("1:02:03", DetailFormat.duration(3_723_000))
         assertEquals("2026-12-01 20:30", DetailFormat.dateTime("2026-12-01T20:30:00"))
         assertEquals("未知", DetailFormat.dateTime(""))
+        // bridge epoch 毫秒：格式与时区有关，只断言形态与未知处理
+        val epoch = DetailFormat.dateTime("1735689600000")
+        assertEquals(16, epoch.length)
+        assertEquals("未知", DetailFormat.dateTime("0"))
     }
 }

@@ -168,6 +168,141 @@ class ApiParserTest {
         }
     }
 
+    // ---------- dysync-bridge ----------
+
+    @Test
+    fun isBridgeHealth_recognizesBridgeOnly() {
+        assertTrue(
+            ApiParser.isBridgeHealth(
+                """{"code":0,"data":{"status":"ok","version":"0.1.0","upstream":"ok","totalVideos":55974}}"""
+            )
+        )
+        // 直连抖小云旧版：health 路径回 SPA 网页
+        assertFalse(ApiParser.isBridgeHealth("<!DOCTYPE html><html></html>"))
+        // 其它服务的健康检查（缺 bridge 特有字段）不误判
+        assertFalse(ApiParser.isBridgeHealth("""{"code":0,"data":{"status":"ok"}}"""))
+        assertFalse(ApiParser.isBridgeHealth("""{"code":404,"message":"not found"}"""))
+        assertFalse(ApiParser.isBridgeHealth("not json"))
+    }
+
+    @Test
+    fun parseBridgeFeedPage_itemsRelativeUrlsAndNumericTimes() {
+        val body = """
+            {"code":0,"data":{"items":[
+              {"id":"2102552555455557632","awemeId":null,"title":"标题","authorId":"u1",
+               "author":"博主A","type":"custom","typeName":"收藏夹","typeCode":5,
+               "cateId":"cate9","cateName":"美食收藏","tags":["美食","探店"],
+               "coverUrl":"/api/video/2102552555455557632/cover",
+               "avatarUrl":"/api/video/2102552555455557632/avatar",
+               "playUrl":"/api/video/2102552555455557632/play",
+               "fileSize":12345678,"fileHash":null,"resolution":"1080x1920",
+               "durationMs":null,"width":null,"height":null,
+               "createTime":1735689600000,"syncTime":1735776000000,"playable":true},
+              {"id":"2","title":"无收藏夹","authorId":"u2","author":"博主B",
+               "type":"follow","typeName":"关注","cateId":null,"cateName":null,"tags":[],
+               "coverUrl":"/api/video/2/cover","avatarUrl":"/api/video/2/avatar",
+               "playUrl":"/api/video/2/play","fileSize":1,"resolution":"",
+               "createTime":0,"syncTime":0,"playable":true}
+            ],"data":[],"total":955,"page":3,"pageIndex":3,"pageSize":20,"hasMore":true}}
+        """.trimIndent()
+        val page = ApiParser.parseFeedPage(body)
+        assertEquals(955, page.total)
+        assertEquals(3, page.pageIndex)
+        assertEquals(2, page.items.size)
+        val first = page.items[0]
+        assertEquals("custom", first.type)
+        assertEquals("cate9", first.cateId)
+        assertEquals("美食收藏", first.cateName)
+        assertEquals(listOf("美食", "探店"), first.tags)
+        assertEquals("/api/video/2102552555455557632/play", first.playUrl)
+        assertEquals("1735689600000", first.createTime)
+        assertEquals(0L, first.durationMs)
+        // JSON null 洗成空串而不是 "null"
+        assertEquals("", page.items[1].cateId)
+        assertEquals("", page.items[1].cateName)
+        assertEquals("", page.items[1].createTime)
+    }
+
+    @Test
+    fun parseBridgeSummary_customCollectAndCollections() {
+        val body = """{"code":0,"data":{"total":55974,"favorite":100,"collect":200,
+            "follow":55019,"customCollect":955,"mix":10,"series":5,"authors":321,
+            "collections":[
+              {"id":"c1","name":"美食","type":5,"coverUrl":"","count":800},
+              {"id":"m1","name":"某合集","type":6,"coverUrl":"","count":10}
+            ]}}"""
+        val s = ApiParser.parseSummary(body)
+        assertEquals(55974, s.total)
+        assertEquals(955, s.customCollect)
+        assertEquals(321, s.authors)
+        assertEquals(2, s.collections.size)
+        assertEquals("美食", s.collections[0].name)
+        assertEquals(5, s.collections[0].type)
+        assertEquals(800, s.collections[0].count)
+    }
+
+    @Test
+    fun parseBridgeAuthorPage_itemsAndNumericSyncTime() {
+        val body = """{"code":0,"data":{"items":[
+            {"authorId":"u1","name":"博主A","avatarUrl":"/api/video/9/avatar",
+             "count":128,"latestSyncTime":1735776000000,"sampleVideoId":"9"}
+            ],"data":[],"total":1,"page":1,"pageSize":36,"hasMore":false}}"""
+        val page = ApiParser.parseAuthorPage(body)
+        assertEquals(1, page.total)
+        assertEquals(128, page.items[0].count)
+        assertEquals("/api/video/9/avatar", page.items[0].avatarUrl)
+        assertEquals("1735776000000", page.items[0].latestSyncTime)
+    }
+
+    @Test
+    fun parseBridgeVideoDetail_singleObject() {
+        val body = """{"code":0,"data":{"id":"42","title":"详情","authorId":"u1",
+            "author":"博主A","type":"collect","typeName":"收藏","cateId":null,
+            "cateName":null,"tags":["日常"],"coverUrl":"/api/video/42/cover",
+            "avatarUrl":"/api/video/42/avatar","playUrl":"/api/video/42/play",
+            "fileSize":999,"resolution":"720x1280","durationMs":15000,
+            "width":720,"height":1280,"createTime":1735689600000,
+            "syncTime":1735689600000,"playable":true}}"""
+        val item = ApiParser.parseVideoDetail(body)
+        assertEquals("42", item?.id)
+        assertEquals(15000L, item?.durationMs)
+        assertEquals(720, item?.width)
+        assertEquals(listOf("日常"), item?.tags)
+    }
+
+    @Test
+    fun mediaUrls_bridgeAppendsTokenDirectDoesNot() {
+        val base = "http://192.168.5.9:10202"
+        assertEquals(
+            "$base/api/video/1/play?token=abc.def",
+            MediaUrls.resolve(base, "/api/video/1/play", "abc.def", bridge = true)
+        )
+        assertEquals(
+            "$base/api/video/1/play",
+            MediaUrls.resolve(base, "/api/video/1/play", "abc.def", bridge = false)
+        )
+        // 第三方 CDN 地址不带 token，避免泄露
+        assertEquals(
+            "https://cdn.example.com/cover.jpg",
+            MediaUrls.resolve(base, "https://cdn.example.com/cover.jpg", "abc", bridge = true)
+        )
+        // 已有 token 不重复拼；空地址保持空
+        assertEquals(
+            "$base/api/video/1/play?token=old",
+            MediaUrls.resolve(base, "/api/video/1/play?token=old", "abc", bridge = true)
+        )
+        assertEquals("", MediaUrls.resolve(base, "", "abc", bridge = true))
+        assertEquals("", MediaUrls.resolve(base, "null", "abc", bridge = true))
+    }
+
+    @Test
+    fun serverMode_storageRoundTripDefaultsDirect() {
+        assertEquals(ServerMode.BRIDGE, ServerMode.fromStorage("bridge"))
+        assertEquals(ServerMode.DIRECT, ServerMode.fromStorage("direct"))
+        assertEquals(ServerMode.DIRECT, ServerMode.fromStorage(null))
+        assertEquals(ServerMode.DIRECT, ServerMode.fromStorage("unknown"))
+    }
+
     @Test
     fun parseSummary_parsesCounts() {
         val body = """{"code":0,"data":{"accounts":[{"id":"1","name":"主账号"}],
