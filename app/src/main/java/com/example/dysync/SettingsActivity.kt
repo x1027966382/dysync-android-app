@@ -130,6 +130,27 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
 
+        findPreference<Preference>("pref_thumb_cache")?.apply {
+            fun refreshSummary() {
+                val (count, bytes) = ThumbCache.stats(requireContext())
+                summary = "本地抽帧生成 $count 张，占用 ${bytes / 1024 / 1024} MB（上限 200 MB），点击清空"
+            }
+            refreshSummary()
+            setOnPreferenceClickListener {
+                AlertDialog.Builder(requireContext())
+                    .setTitle("清空缩略图缓存？")
+                    .setMessage("本地抽帧生成的封面图会被删除，之后刷到时重新生成。")
+                    .setPositiveButton("清空") { _, _ ->
+                        ThumbCache.clear(requireContext())
+                        refreshSummary()
+                        toast("缩略图缓存已清空")
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+                true
+            }
+        }
+
         findPreference<Preference>("pref_clear_data")?.setOnPreferenceClickListener {
             AppLogger.i("Settings", "清除登录状态与网页数据")
             CookieManager.getInstance().removeAllCookies(null)

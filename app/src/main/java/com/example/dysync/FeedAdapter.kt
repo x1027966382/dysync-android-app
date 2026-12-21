@@ -11,7 +11,6 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.RecyclerView
-import coil.load
 
 interface FeedActions {
     fun onTogglePlay()
@@ -177,10 +176,12 @@ class FeedAdapter(
             boostIndicator.visibility = View.GONE
             centerPlayIcon.visibility = View.GONE
             coverImage.visibility = View.VISIBLE
-            // 旧版用实体远程 URL；bridge 已解析成带 token 的绝对地址
-            coverImage.load(item.coverUrl.ifBlank { api.coverUrl(item.id) }) {
-                crossfade(true)
-            }
+            // 封面链：本地抽帧缓存 -> 实体/bridge 封面 -> 本地抽帧生成 -> 占位
+            ThumbCache.loadCover(
+                coverImage, item.id,
+                item.coverUrl.ifBlank { api.coverUrl(item.id) },
+                api.playUrl(item)
+            )
             AvatarImage.load(
                 avatarImage,
                 item.avatarUrl.ifBlank { api.avatarUrl(item.id) },
@@ -190,6 +191,7 @@ class FeedAdapter(
 
         fun unbind() {
             boundItem = null
+            ThumbCache.unbind(coverImage)
             if (playerView.player != null) playerView.player = null
         }
 
