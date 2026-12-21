@@ -82,6 +82,32 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        android:title="🐞 调试日志"
+        app:key="cat_debug">
+
+        <Preference
+            android:key="pref_debug_view"
+            android:title="查看日志"
+            android:summary="运行日志，遇到问题时复制发给开发者" />
+
+        <Preference
+            android:key="pref_debug_copy"
+            android:title="复制日志"
+            android:summary="复制全部日志（含设备与版本信息）到剪贴板" />
+
+        <Preference
+            android:key="pref_debug_share"
+            android:title="分享日志"
+            android:summary="通过其他应用发送日志文本" />
+
+        <Preference
+            android:key="pref_debug_clear"
+            android:title="清空日志"
+            android:summary="删除内存与文件中的全部日志" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
         android:title="ℹ️ 关于"
         app:key="cat_about">
 

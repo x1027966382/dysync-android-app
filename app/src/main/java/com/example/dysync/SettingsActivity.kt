@@ -1,5 +1,6 @@
 package com.example.dysync
 
+import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -55,6 +56,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         syncProxyEnabled(proxyEnabledPref?.isChecked == true)
         proxyEnabledPref?.setOnPreferenceChangeListener { _, newValue ->
             syncProxyEnabled(newValue as Boolean)
+            AppLogger.i("Settings", "代理开关 -> $newValue")
             true
         }
 
@@ -64,6 +66,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
                 ProxyUtils.dysyncUriToHttp(url) != null
             if (!valid) {
                 toast("目标地址不合法，需以 http:// 或 https:// 开头且包含主机名")
+            } else {
+                AppLogger.i("Settings", "服务器地址 -> $url")
             }
             valid
         }
@@ -71,6 +75,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         proxyHostPref?.setOnPreferenceChangeListener { _, newValue ->
             val valid = ProxyUtils.isValidHost(newValue.toString())
             if (!valid) toast("代理主机不合法，只填 IP 或域名，不要带协议和端口")
+            else AppLogger.i("Settings", "代理主机 -> $newValue")
             valid
         }
 
@@ -78,6 +83,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             val port = newValue.toString().trim().toIntOrNull()
             val valid = port != null && ProxyUtils.isValidPort(port)
             if (!valid) toast("代理端口必须是 1–65535 的数字")
+            else AppLogger.i("Settings", "代理端口 -> $port")
             valid
         }
 
@@ -96,6 +102,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
         }
 
         findPreference<Preference>("pref_logout")?.setOnPreferenceClickListener {
+            AppLogger.i("Settings", "退出登录")
             SessionStore.clearSession(requireContext())
             toast("已退出登录")
             val intent = Intent(requireContext(), LoginActivity::class.java)
@@ -105,10 +112,40 @@ class SettingsFragment : PreferenceFragmentCompat() {
         }
 
         findPreference<Preference>("pref_clear_data")?.setOnPreferenceClickListener {
+            AppLogger.i("Settings", "清除登录状态与网页数据")
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
             WebStorage.getInstance().deleteAllData()
             toast("已清除登录状态与网页数据，下次打开需重新登录")
+            true
+        }
+
+        findPreference<Preference>("pref_debug_view")?.setOnPreferenceClickListener {
+            startActivity(Intent(requireContext(), DebugLogActivity::class.java))
+            true
+        }
+
+        findPreference<Preference>("pref_debug_copy")?.setOnPreferenceClickListener {
+            DebugLogExport.copyToClipboard(requireContext())
+            toast("日志已复制，可直接粘贴发送")
+            true
+        }
+
+        findPreference<Preference>("pref_debug_share")?.setOnPreferenceClickListener {
+            DebugLogExport.share(requireContext())
+            true
+        }
+
+        findPreference<Preference>("pref_debug_clear")?.setOnPreferenceClickListener {
+            AlertDialog.Builder(requireContext())
+                .setTitle("清空调试日志？")
+                .setMessage("内存与文件中的日志都会被删除，无法恢复。")
+                .setPositiveButton("清空") { _, _ ->
+                    AppLogger.clear()
+                    toast("日志已清空")
+                }
+                .setNegativeButton("取消", null)
+                .show()
             true
         }
 
@@ -155,6 +192,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             } catch (e: Exception) {
                 "连接失败：${e.message ?: e.javaClass.simpleName}"
             }
+            AppLogger.i("Settings", "测试连接 ${config.targetUrl} -> $result")
             activity?.runOnUiThread {
                 pref.summary = result
                 toast(result)
