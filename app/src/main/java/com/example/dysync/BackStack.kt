@@ -22,9 +22,12 @@ data class FeedStateSnapshot(
     val currentPosition: Int,
     val playbackPositionMs: Long,
     val userPaused: Boolean,
-    val tabIndex: Int
+    val tabIndex: Int,
+    /** bridge 风格分类筛选（与页签/博主/搜索正交），null 表示全部风格。 */
+    val category: String? = null
 ) {
-    val hasFilter: Boolean get() = authorId != null || keyword != null || cateId != null
+    val hasFilter: Boolean
+        get() = authorId != null || keyword != null || cateId != null || category != null
 }
 
 class FeedStateStack(

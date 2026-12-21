@@ -121,7 +121,9 @@ data class FeedItem(
     /** bridge 详情字段（阶段三补全前多为 0）。 */
     val durationMs: Long = 0,
     val width: Int = 0,
-    val height: Int = 0
+    val height: Int = 0,
+    /** bridge 风格分类（官方标签+规则映射，如 舞蹈/美食）；未分类为空。 */
+    val category: String = ""
 )
 
 data class FeedPage(val items: List<FeedItem>, val total: Int, val pageIndex: Int, val pageSize: Int)
@@ -152,6 +154,16 @@ data class FeedSummary(
     /** bridge 独有：自定义收藏夹（type=5）总数与收藏夹/合集/短剧列表。 */
     val customCollect: Int = 0,
     val collections: List<CollectionItem> = emptyList()
+)
+
+/** bridge 风格分类条目（GET /api/categories）。 */
+data class StyleCategory(val name: String, val count: Int)
+
+/** categories 响应：items 风格列表、total 视频总数、categorized 已分类数。 */
+data class CategoriesResult(
+    val items: List<StyleCategory>,
+    val total: Int,
+    val categorized: Int
 )
 
 /** 登录结果：token、用户名与探测到的服务器模式。 */
@@ -297,7 +309,8 @@ object ApiParser {
         tags = stringList(obj, "tags"),
         durationMs = obj.optLong("durationMs", 0L),
         width = obj.optInt("width", 0),
-        height = obj.optInt("height", 0)
+        height = obj.optInt("height", 0),
+        category = cleanString(obj, "category")
     )
 
     /** bridge 视频详情：信封 data 就是单个条目对象。 */
@@ -368,6 +381,25 @@ object ApiParser {
             authors = data.optInt("authors"),
             customCollect = data.optInt("customCollect"),
             collections = collections
+        )
+    }
+
+    /** bridge GET /api/categories：{items:[{name,count}],total,categorized}。 */
+    fun parseCategories(body: String): CategoriesResult {
+        val data = parseEnvelope(body) ?: return CategoriesResult(emptyList(), 0, 0)
+        val arr = data.optJSONArray("items") ?: JSONArray()
+        val items = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let {
+                StyleCategory(
+                    name = cleanString(it, "name"),
+                    count = it.optInt("count", 0)
+                )
+            }?.takeIf { it.name.isNotBlank() }
+        }
+        return CategoriesResult(
+            items = items,
+            total = data.optInt("total", 0),
+            categorized = data.optInt("categorized", 0)
         )
     }
 
@@ -765,13 +797,15 @@ class ApiClient(context: Context) {
         order: String, seed: Int, pageIndex: Int, pageSize: Int = 20,
         authorName: String? = null,
         cateId: String? = null,
+        category: String? = null,
         onResult: (Result<FeedPage>) -> Unit
     ) {
         AppLogger.d(
             "Feed",
             "加载 type=${type ?: "全部"} cate=${cateId ?: "-"} " +
                 "author=${authorName ?: authorId ?: "-"} " +
-                "keyword=${keyword ?: "-"} order=$order page=$pageIndex " +
+                "keyword=${keyword ?: "-"} category=${category ?: "-"} " +
+                "order=$order page=$pageIndex " +
                 "mode=${mode.label} legacy=${isLegacy()}"
         )
         async(onResult) {
@@ -782,6 +816,7 @@ class ApiClient(context: Context) {
                     val params = mapOf(
                         "type" to (type ?: "all"), "cateId" to cateId,
                         "authorId" to authorId, "keyword" to keyword,
+                        "category" to category,
                         "order" to order, "seed" to seed.toString(),
                         "page" to pageIndex.toString(), "pageSize" to pageSize.toString()
                     )
@@ -881,6 +916,14 @@ class ApiClient(context: Context) {
                     }
                 }
             }
+        }
+    }
+
+    /** bridge 风格分类列表（GET /api/categories）；直连/旧 bridge 不支持时返回失败，UI 隐藏 chips。 */
+    fun categories(onResult: (Result<CategoriesResult>) -> Unit) {
+        async(onResult) {
+            if (!isBridge) throw ApiException("直连模式无风格分类接口")
+            ApiParser.parseCategories(execute(request("/api/categories").build()))
         }
     }
 

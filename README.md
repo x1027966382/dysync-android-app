@@ -14,6 +14,7 @@
 - **原生登录** — 服务器地址 + 账号密码登录，token 本地保存，过期自动回登录页。连 bridge 填 `http://<NAS>:10202` + 部署时设置的 `ADMIN_USER/ADMIN_PASS`；直连抖小云填 `:10101` + 抖小云账号。登录时探活 `/api/health` 自动识别模式并记住（设置页与调试日志可见当前模式）
 - **代理穿透** — API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置，外网也能刷
 - **Web 管理页** — 设置里进入，同步配置/账号管理等在网页操作（文件上传、HTML5 全屏、长按复制链接、下载带 Cookie、自签名证书确认）
+- **2.7.0** — 风格分类（bridge）：页签下方横滑 chips（全部/舞蹈/美食/…带数量），点选按风格筛选信息流，与喜欢/收藏/关注等页签及搜索正交组合，返回可恢复；视频详情显示风格并可点进同风格流。直连模式或旧 bridge 无分类接口时自动隐藏
 - **2.6.0** — App 端缩略图临时缓存：服务端封面加载失败/为空时，本地从播放地址抽一帧生成封面并缓存（filesDir/thumbs，LRU 上限 200MB/2000 张，只抽可见条目、并发 2、失败冷却）；设置 → 数据可看缓存大小并清空
 - **2.5.0** — 返回逻辑优化（导航栈+状态快照）：进博主/搜索/收藏夹前保存当前信息流，返回逐层原地恢复列表、位置与播放进度，不重新刷；博主网格点选后返回回网格原位；详情进博主列表返回先回详情；非「全部」页签返回先回「全部」，「全部」双击返回才退出；开启系统预测性返回动画
 - **2.4.0** — 播放模式真正生效：循环播完重播、顺序播完自动下一条（到末尾自动加载下一页）、随机播完/上滑随机跳一条，切换模式立即按新模式预加载；点博主改为先弹视频列表点选播放；头像失败首字兜底并绕开旧坏缓存
@@ -34,6 +35,7 @@
 | `GET /api/health` | 探活识别（免鉴权） |
 | `POST /api/auth/login` | `{username,password}`（ADMIN_USER/ADMIN_PASS）→ `{token,expiresAt,userName}`，30 天 |
 | `GET /api/feed?type=all\|favorite\|collect\|follow\|custom\|mix\|series&cateId=&authorId=&keyword=&order=random\|latest\|oldest&seed=&page=&pageSize=` | 信息流（条目带相对 `playUrl/coverUrl/avatarUrl`、cateId/cateName/tags、epoch 毫秒时间） |
+| `GET /api/categories` | 风格分类列表 `{items:[{name,count}],total,categorized}`；feed 加 `category=` 参数筛选，条目带 `category` 字段 |
 | `GET /api/summary` | 分类准确计数 + `customCollect` + 收藏夹/合集/短剧列表（也用于校验登录态，bridge 无 session 接口） |
 | `GET /api/authors?keyword=&sort=count\|recent&page=&pageSize=` | 博主分页 |
 | `GET /api/video/{id}` | 视频详情 |

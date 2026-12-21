@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -22,6 +23,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.HorizontalScrollView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -80,6 +82,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private lateinit var pager: ViewPager2
     private lateinit var adapter: FeedAdapter
     private lateinit var tabs: TabLayout
+    private lateinit var categoryChipsScroll: HorizontalScrollView
+    private lateinit var categoryChipsRow: LinearLayout
     private lateinit var feedTitle: TextView
     private lateinit var stateContainer: View
     private lateinit var stateProgress: ProgressBar
@@ -95,6 +99,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private var currentAuthorId: String? = null
     private var currentAuthorName: String? = null
     private var currentKeyword: String? = null
+    /** bridge 风格分类筛选（chips），与页签/博主/搜索正交；仅会话内，不持久化。 */
+    private var currentCategory: String? = null
+    private var styleCategories: List<StyleCategory> = emptyList()
+    private var categoriesTotal: Int = 0
     private var seed: Int = Random.nextInt()
     private var nextPage = 1
     private var total = 0
@@ -184,6 +192,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         api = ApiClient(this)
         pager = findViewById(R.id.feedPager)
         tabs = findViewById(R.id.categoryTabs)
+        categoryChipsScroll = findViewById(R.id.categoryChipsScroll)
+        categoryChipsRow = findViewById(R.id.categoryChipsRow)
         feedTitle = findViewById(R.id.feedTitle)
         stateContainer = findViewById(R.id.stateContainer)
         stateProgress = findViewById(R.id.stateProgress)
@@ -231,7 +241,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 if (suppressTabListener) return
-                // 页签切换是换根层级：清空返回栈，不压栈（避免栈膨胀）
+                // 页签切换是换根层级：清空返回栈，不压栈（避免栈膨胀）；
+                // 风格分类与页签正交，切换页签保留 currentCategory
                 backStack.clear()
                 doubleBackExit.reset()
                 currentType = categories[tab.position].type
@@ -284,6 +295,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         )
         initPlayers()
         loadSummary()
+        loadCategories()
         reloadFeed(keepPendingStart = true)
         setupBackPressed()
     }
@@ -327,7 +339,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
     // ---------- 返回导航（方案 B：快照栈） ----------
 
     private fun hasFilter(): Boolean =
-        currentAuthorId != null || currentKeyword != null || currentCateId != null
+        currentAuthorId != null || currentKeyword != null || currentCateId != null ||
+            currentCategory != null
 
     /** 进入新筛选层前把当前信息流状态压栈，返回时原地恢复。 */
     private fun pushSnapshot(reason: String) {
@@ -354,7 +367,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
                     0L
                 },
                 userPaused = userPaused,
-                tabIndex = tabs.selectedTabPosition.coerceAtLeast(0)
+                tabIndex = tabs.selectedTabPosition.coerceAtLeast(0),
+                category = currentCategory
             )
         )
         doubleBackExit.reset()
@@ -380,6 +394,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentAuthorId = snapshot.authorId
         currentAuthorName = snapshot.authorName
         currentKeyword = snapshot.keyword
+        currentCategory = snapshot.category
+        refreshCategoryChips()
         seed = snapshot.seed
         total = snapshot.total
         nextPage = snapshot.nextPage
@@ -397,7 +413,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
             "Nav",
             "恢复快照 depth=${backStack.size} items=${snapshot.items.size} " +
                 "pos=${snapshot.currentPosition} type=${snapshot.type} " +
-                "author=${snapshot.authorName ?: "-"} keyword=${snapshot.keyword ?: "-"}"
+                "author=${snapshot.authorName ?: "-"} keyword=${snapshot.keyword ?: "-"} " +
+                "category=${snapshot.category ?: "-"}"
         )
         if (snapshot.items.isEmpty() || snapshot.currentPosition < 0) {
             currentPosition = -1
@@ -446,6 +463,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
                         currentAuthorId = null
                         currentAuthorName = null
                         currentKeyword = null
+                        currentCategory = null
+                        refreshCategoryChips()
                         reloadFeed()
                     }
                     BackAction.SWITCH_TO_ALL_TAB -> {
@@ -501,7 +520,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
             type = currentType, authorId = currentAuthorId, keyword = currentKeyword,
             order = currentOrder(), seed = seed, pageIndex = page,
             pageSize = feedPageSize,
-            authorName = currentAuthorName, cateId = currentCateId
+            authorName = currentAuthorName, cateId = currentCateId,
+            category = currentCategory
         ) { result ->
             runOnUiThread {
                 if (generation != loadGeneration) return@runOnUiThread
@@ -604,6 +624,100 @@ class MainActivity : AppCompatActivity(), FeedActions {
         }
     }
 
+
+    // ---------- 风格分类 chips（bridge） ----------
+
+    /** 拉风格分类；直连/旧 bridge 不支持或为空时隐藏 chips 行，不打扰刷视频。 */
+    private fun loadCategories() {
+        if (!api.isBridge) return
+        api.categories { result ->
+            runOnUiThread {
+                result.onSuccess { categories ->
+                    styleCategories = categories.items
+                    categoriesTotal = categories.total
+                    AppLogger.i(
+                        "Feed",
+                        "风格分类 items=${categories.items.size} total=${categories.total} " +
+                            "categorized=${categories.categorized}"
+                    )
+                    refreshCategoryChips()
+                }.onFailure { e ->
+                    AppLogger.w("Feed", "风格分类加载失败（隐藏 chips）: ${e.message}")
+                    categoryChipsScroll.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    /** 重建 chips：全部 + 各风格（带数量），选中态高亮。无数据时整行隐藏。 */
+    private fun refreshCategoryChips() {
+        if (!::categoryChipsRow.isInitialized) return
+        if (styleCategories.isEmpty()) {
+            categoryChipsScroll.visibility = View.GONE
+            return
+        }
+        categoryChipsScroll.visibility = View.VISIBLE
+        categoryChipsRow.removeAllViews()
+        categoryChipsRow.addView(categoryChip("全部", categoriesTotal, currentCategory == null) {
+            selectCategory(null)
+        })
+        styleCategories.forEach { style ->
+            categoryChipsRow.addView(
+                categoryChip(style.name, style.count, currentCategory == style.name) {
+                    selectCategory(style.name)
+                }
+            )
+        }
+    }
+
+    private fun categoryChip(
+        label: String,
+        count: Int,
+        selected: Boolean,
+        onClick: () -> Unit
+    ): TextView = TextView(this).apply {
+        text = if (count > 0) "$label $count" else label
+        textSize = 13f
+        setTextColor(if (selected) Color.WHITE else 0xDDFFFFFF.toInt())
+        setPadding(14.dp(), 6.dp(), 14.dp(), 6.dp())
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f
+            setColor(if (selected) 0xFFFE2C55.toInt() else 0x66000000)
+            if (!selected) setStroke(1.dp(), 0x55FFFFFF)
+        }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = 8.dp() }
+        setOnClickListener { onClick() }
+    }
+
+    /** 点 chips 筛选风格：与页签/博主/搜索正交叠加，压栈以便返回恢复。 */
+    private fun selectCategory(name: String?) {
+        if (name == currentCategory) return
+        pushSnapshot("风格")
+        currentCategory = name
+        AppLogger.i("Feed", "选择风格 category=${name ?: "全部"}")
+        refreshCategoryChips()
+        reloadFeed()
+    }
+
+    /** 详情页点风格：切到该风格流（保留当前页签，清博主/搜索/收藏夹筛选）。 */
+    private fun applyCategoryFromDetail(name: String) {
+        if (name.isBlank()) return
+        pushSnapshot("详情风格")
+        currentCategory = name
+        currentAuthorId = null
+        currentAuthorName = null
+        currentKeyword = null
+        currentCateId = null
+        currentCateName = null
+        AppLogger.i("Feed", "详情进入风格 category=$name")
+        refreshCategoryChips()
+        reloadFeed()
+    }
+
     /** bridge：长按「收藏夹」页签弹出收藏夹列表，可只刷某一个收藏夹。 */
     private fun bindCollectionLongPress() {
         if (!api.isBridge) return
@@ -675,12 +789,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     private fun updateFeedTitle() {
-        val title = when {
-            currentCateId != null -> "收藏夹：${currentCateName ?: currentCateId}"
-            currentAuthorId != null -> "@${currentAuthorName ?: "博主"} 的视频"
-            currentKeyword != null -> "搜索：$currentKeyword"
-            else -> null
+        val parts = mutableListOf<String>()
+        when {
+            currentCateId != null -> parts.add("收藏夹：${currentCateName ?: currentCateId}")
+            currentAuthorId != null -> parts.add("@${currentAuthorName ?: "博主"} 的视频")
+            currentKeyword != null -> parts.add("搜索：$currentKeyword")
         }
+        currentCategory?.let { parts.add("风格：$it") }
+        val title = parts.joinToString(" · ").ifBlank { null }
         feedTitle.text = title
         feedTitle.visibility = if (title == null) View.GONE else View.VISIBLE
     }
@@ -1034,6 +1150,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentCateId = null
         currentCateName = null
         currentKeyword = null
+        // 弹层条目未按风格过滤，切博主流时清风格（快照可恢复）
+        currentCategory = null
+        refreshCategoryChips()
         currentAuthorId = authorItem.authorId
         currentAuthorName = authorItem.author
         feedPageSize = 30 // 与弹层分页一致，后续 loadNextPage 页码才对得上
@@ -1112,16 +1231,24 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 0L
             }
         val container = view.findViewById<LinearLayout>(R.id.detailRows)
-        fillDetailRows(container, item, playerDurationMs)
+        var detailItem = item
+        fillDetailRows(container, item, playerDurationMs) { category ->
+            dialog.dismiss()
+            applyCategoryFromDetail(category)
+        }
         // bridge 模式再拉一次详情接口补全字段（标签/收藏夹/宽高/时长）
         if (api.isBridge) {
             api.videoDetail(item.id) { result ->
                 runOnUiThread {
                     result.onSuccess { detail ->
+                        detailItem = detail
                         if (dialog.isShowing) {
                             view.findViewById<TextView>(R.id.detailTitle).text =
                                 detail.title.ifBlank { "（无标题）" }
-                            fillDetailRows(container, detail, playerDurationMs)
+                            fillDetailRows(container, detail, playerDurationMs) { category ->
+                                dialog.dismiss()
+                                applyCategoryFromDetail(category)
+                            }
                         }
                     }.onFailure { e ->
                         AppLogger.w("Feed", "视频详情接口失败 id=${item.id}: ${e.message}")
@@ -1130,10 +1257,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
             }
         }
         view.findViewById<View>(R.id.detailCopyTitle).setOnClickListener {
-            copyToClipboard("视频标题", item.title)
+            copyToClipboard("视频标题", detailItem.title)
         }
         view.findViewById<View>(R.id.detailCopyId).setOnClickListener {
-            copyToClipboard("视频ID", item.id)
+            copyToClipboard("视频ID", detailItem.id)
         }
         view.findViewById<View>(R.id.detailDownload).setOnClickListener {
             dialog.dismiss()
@@ -1151,7 +1278,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
         dialog.show()
     }
 
-    private fun fillDetailRows(container: LinearLayout, item: FeedItem, playerDurationMs: Long) {
+    private fun fillDetailRows(
+        container: LinearLayout,
+        item: FeedItem,
+        playerDurationMs: Long,
+        onCategoryClick: (String) -> Unit = {}
+    ) {
         container.removeAllViews()
         val durationMs = if (item.durationMs > 0) item.durationMs else playerDurationMs
         val resolution = when {
@@ -1162,6 +1294,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
             "博主" to item.author.ifBlank { "未知" },
             "分类" to item.typeName.ifBlank { "未知" }
         )
+        if (item.category.isNotBlank()) rows.add("风格" to item.category)
         if (item.cateName.isNotBlank()) rows.add("收藏夹/合集" to item.cateName)
         if (item.tags.isNotEmpty()) rows.add("标签" to item.tags.joinToString("、"))
         rows += listOf(
@@ -1185,10 +1318,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 layoutParams = LinearLayout.LayoutParams(96.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
             })
             row.addView(TextView(this).apply {
-                text = value
-                setTextColor(0xFFFFFFFF.toInt())
+                val isCategory = label == "风格"
+                text = if (isCategory) "$value  ›" else value
+                setTextColor(if (isCategory) 0xFFFE2C55.toInt() else 0xFFFFFFFF.toInt())
                 textSize = 13f
-                setTextIsSelectable(true)
+                setTextIsSelectable(!isCategory)
+                if (isCategory) {
+                    setOnClickListener { onCategoryClick(value) }
+                }
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             container.addView(row)
