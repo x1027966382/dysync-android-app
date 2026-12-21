@@ -294,9 +294,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
             ContextCompat.RECEIVER_EXPORTED
         )
         initPlayers()
+        // 启动并行：先用本地缓存立刻显示风格 chips，feed 先行出画面，
+        // summary/categories 后台并行刷新（各自独立线程），谁慢都不挡首屏。
+        showCachedCategories()
+        reloadFeed(keepPendingStart = true)
         loadSummary()
         loadCategories()
-        reloadFeed(keepPendingStart = true)
         setupBackPressed()
     }
 
@@ -627,7 +630,23 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     // ---------- 风格分类 chips（bridge） ----------
 
-    /** 拉风格分类；直连/旧 bridge 不支持或为空时隐藏 chips 行，不打扰刷视频。 */
+    /** 启动先显示本地缓存的 chips（按服务器地址存），后台刷新到了再覆盖。 */
+    private fun showCachedCategories() {
+        if (!api.isBridge) return
+        val cached = CategoriesCacheStore.load(this, api.baseUrl) ?: return
+        styleCategories = cached.items
+        categoriesTotal = cached.total
+        AppLogger.i(
+            "Feed",
+            "风格分类缓存命中 items=${cached.items.size} total=${cached.total}（后台刷新中）"
+        )
+        refreshCategoryChips()
+    }
+
+    /**
+     * 后台刷新风格分类（stale-while-revalidate）：成功覆盖 chips 并回写缓存；
+     * 失败时若已有缓存 chips 就保留显示，没有才隐藏，不打扰刷视频。
+     */
     private fun loadCategories() {
         if (!api.isBridge) return
         api.categories { result ->
@@ -635,6 +654,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 result.onSuccess { categories ->
                     styleCategories = categories.items
                     categoriesTotal = categories.total
+                    CategoriesCacheStore.save(this, api.baseUrl, categories)
                     AppLogger.i(
                         "Feed",
                         "风格分类 items=${categories.items.size} total=${categories.total} " +
@@ -642,8 +662,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
                     )
                     refreshCategoryChips()
                 }.onFailure { e ->
-                    AppLogger.w("Feed", "风格分类加载失败（隐藏 chips）: ${e.message}")
-                    categoryChipsScroll.visibility = View.GONE
+                    if (styleCategories.isEmpty()) {
+                        AppLogger.w("Feed", "风格分类加载失败（隐藏 chips）: ${e.message}")
+                        categoryChipsScroll.visibility = View.GONE
+                    } else {
+                        AppLogger.w("Feed", "风格分类刷新失败（保留缓存 chips）: ${e.message}")
+                    }
                 }
             }
         }
