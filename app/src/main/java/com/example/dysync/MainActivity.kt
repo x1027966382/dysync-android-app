@@ -2,6 +2,8 @@ package com.example.dysync
 
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -23,6 +25,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -90,6 +93,33 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private var playbackMode = PlaybackMode.LOOP
     /** 随机模式下预先选好并预加载的下一条位置；-1 表示未选。 */
     private var nextRandomPosition = -1
+    /** downloadId -> 视频 id，用于记录下载完成/失败。 */
+    private val pendingDownloads = mutableMapOf<Long, String>()
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            val videoId = pendingDownloads.remove(id) ?: return
+            val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            dm.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val status = cursor.getInt(
+                        cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                    )
+                    val reason = cursor.getInt(
+                        cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON)
+                    )
+                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        AppLogger.i("Download", "下载完成 id=$videoId downloadId=$id")
+                    } else {
+                        AppLogger.w(
+                            "Download",
+                            "下载结束(非成功) id=$videoId downloadId=$id status=$status reason=$reason"
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     private val handler = Handler(Looper.getMainLooper())
     private val progressRunnable = object : Runnable {
@@ -180,6 +210,12 @@ class MainActivity : AppCompatActivity(), FeedActions {
             currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
         }
 
+        ContextCompat.registerReceiver(
+            this,
+            downloadReceiver,
+            IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+            ContextCompat.RECEIVER_EXPORTED
+        )
         initPlayers()
         loadSummary()
         reloadFeed()
@@ -271,6 +307,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 if (generation != loadGeneration) return@runOnUiThread
                 loading = false
                 result.onSuccess { feedPage ->
+                    AppLogger.i(
+                        "Feed",
+                        "加载成功 page=$page items=${feedPage.items.size} total=${feedPage.total} replace=$replace"
+                    )
                     total = feedPage.total
                     nextPage = page + 1
                     if (replace) {
@@ -304,6 +344,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     private fun handleApiError(e: Throwable, replace: Boolean) {
+        AppLogger.e("Feed", "加载失败 replace=$replace: ${e.message}")
         if ((e as? ApiException)?.unauthorized == true) {
             SessionStore.clearSession(this)
             Toast.makeText(this, "登录已过期，请重新登录", Toast.LENGTH_LONG).show()
@@ -397,12 +438,32 @@ class MainActivity : AppCompatActivity(), FeedActions {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (player == currentPlayer) {
+                val name = when (playbackState) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> playbackState.toString()
+                }
+                AppLogger.d(
+                    "Player",
+                    "状态 $name id=${playerItemIds[player]} pos=${player.currentPosition}ms " +
+                        "dur=${player.duration}ms speed=${speedState.effectiveSpeed}"
+                )
+            }
             if (playbackState == Player.STATE_ENDED && player == currentPlayer) {
                 onCurrentVideoEnded()
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            AppLogger.e(
+                "Player",
+                "播放错误 id=${playerItemIds[player]} code=${error.errorCodeName} " +
+                    "(${error.errorCode}) ${error.message}",
+                error
+            )
             if (player == currentPlayer) {
                 Toast.makeText(
                     this@MainActivity,
@@ -429,6 +490,11 @@ class MainActivity : AppCompatActivity(), FeedActions {
         }
         currentPosition = position
         userPaused = false
+        AppLogger.i(
+            "Player",
+            "播放 pos=$position id=${item.id} type=${item.typeName} author=${item.author} " +
+                "mode=${playbackMode.label} speed=${speedState.effectiveSpeed}"
+        )
 
         // 预加载的正好是这一条就直接切换，避免重新缓冲
         if (playerItemIds[preloadPlayer] == item.id) {
@@ -501,6 +567,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     /** 结束长按加速并恢复选定倍速；所有松手/切页/暂停路径都走这里。 */
     private fun endBoost() {
         if (!speedState.endBoost()) return
+        AppLogger.d("Player", "长按加速结束，恢复倍速=${speedState.effectiveSpeed}")
         if (players.isNotEmpty()) applyPlaybackSettings(currentPlayer)
         currentHolder()?.boostIndicator?.visibility = View.GONE
     }
@@ -529,8 +596,15 @@ class MainActivity : AppCompatActivity(), FeedActions {
             }
         }
         if (target != null) {
+            AppLogger.i(
+                "Player",
+                "播完自动切换 mode=${playbackMode.label} from=$currentPosition to=$target " +
+                    "id=${adapter.itemAt(target)?.id}"
+            )
             nextRandomPosition = -1
             pager.setCurrentItem(target, true)
+        } else if (playbackMode != PlaybackMode.LOOP) {
+            AppLogger.w("Player", "播完无下一条 mode=${playbackMode.label} pos=$currentPosition size=${adapter.size()} total=$total")
         }
     }
 
@@ -555,6 +629,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     override fun onTogglePlay() {
         endBoost()
+        AppLogger.d("Player", "单击切换播放 playing=${currentPlayer.isPlaying} pos=$currentPosition")
         if (currentPlayer.isPlaying) {
             currentPlayer.pause()
             userPaused = true
@@ -585,12 +660,16 @@ class MainActivity : AppCompatActivity(), FeedActions {
             )
             setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
         }
-        (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+        val downloadId =
+            (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+        pendingDownloads[downloadId] = item.id
+        AppLogger.i("Download", "开始下载 id=${item.id} file=$fileName downloadId=$downloadId")
         Toast.makeText(this, "开始下载到 Download 文件夹", Toast.LENGTH_SHORT).show()
     }
 
     override fun onSpeedClick() {
         speedState.cycle()
+        AppLogger.i("Player", "倍速切换 selected=${speedState.selectedSpeed} effective=${speedState.effectiveSpeed}")
         adapter.speedLabel = speedState.label()
         applyPlaybackSettings(currentPlayer)
         currentHolder()?.speedButton?.text = speedState.label()
@@ -604,6 +683,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         nextRandomPosition = -1
         players.forEach { it.repeatMode = repeatModeFor(playbackMode) }
         currentHolder()?.modeButton?.text = playbackMode.label
+        AppLogger.i("Player", "播放模式切换 -> ${playbackMode.label}")
         val message = when (playbackMode) {
             PlaybackMode.LOOP -> "单曲循环"
             PlaybackMode.RANDOM -> "随机播放"
@@ -694,6 +774,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     override fun onMuteClick() {
         muted = !muted
+        AppLogger.d("Player", "静音 -> $muted")
         applyPlaybackSettings(currentPlayer)
         currentHolder()?.muteButton?.setImageResource(
             if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume
@@ -708,6 +789,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     override fun onLongPressSpeed(start: Boolean) {
         if (start) {
             if (!speedState.startBoost()) return
+            AppLogger.d("Player", "长按加速开始 effective=${speedState.effectiveSpeed}")
             if (players.isNotEmpty()) applyPlaybackSettings(currentPlayer)
             currentHolder()?.boostIndicator?.visibility = View.VISIBLE
         } else {
@@ -738,6 +820,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(downloadReceiver) }
         handler.removeCallbacks(progressRunnable)
         players.forEach { it.release() }
         players.clear()

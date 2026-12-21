@@ -14,6 +14,7 @@
 - **原生登录** — 服务器地址 + 账号密码登录（默认账号 douyin），token 本地保存，过期自动回登录页
 - **代理穿透** — API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置，外网也能刷
 - **Web 管理页** — 设置里进入，同步配置/账号管理等在网页操作（文件上传、HTML5 全屏、长按复制链接、下载带 Cookie、自签名证书确认）
+- **调试日志** — 设置 → 调试日志：查看/复制/分享/清空运行日志（接口、播放、倍速、下载、崩溃均记录，密码与完整 token 自动脱敏），出问题直接复制发给开发者
 - **Scheme 唤起** — `dysync://192.168.5.9:10101` 打开播放页；带路径的链接打开 Web 管理页对应页面
 
 ## 服务端 API（dysync.net）
@@ -42,7 +43,9 @@ app/src/main/java/com/example/dysync/
 ├── AuthorsActivity.kt    # 博主列表
 ├── ApiClient.kt          # API 客户端 + JSON 解析（ApiParser 有单元测试）
 ├── WebActivity.kt        # WebView 管理页
-├── SettingsActivity.kt   # 设置（服务器/代理/账号/管理入口）
+├── SettingsActivity.kt   # 设置（服务器/代理/账号/管理入口/调试日志）
+├── AppLogger.kt          # 调试日志（环形缓冲 + 文件轮转 + 脱敏）
+├── DebugLogActivity.kt   # 日志查看页（复制/分享/清空）
 ├── ProxyUtils.kt         # 代理与地址配置
 └── DysyncApplication.kt  # Application（Coil 图片与 API 共用 OkHttp/代理）
 ```

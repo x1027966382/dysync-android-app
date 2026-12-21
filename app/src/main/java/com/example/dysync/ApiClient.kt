@@ -346,7 +346,12 @@ class ApiClient(context: Context) {
 
     private fun isLegacy() = SessionStore.isLegacyServer(appContext, baseUrl)
 
-    private fun markLegacy() = SessionStore.setLegacyServer(appContext, baseUrl, true)
+    private fun markLegacy() {
+        if (!isLegacy()) {
+            AppLogger.w("Api", "检测到旧版服务端（无 feed 接口），降级 paged 接口 server=$baseUrl")
+        }
+        SessionStore.setLegacyServer(appContext, baseUrl, true)
+    }
 
     private fun url(path: String, params: Map<String, String?> = emptyMap()): String {
         val builder = (baseUrl + path).toHttpUrlOrNull()?.newBuilder()
@@ -368,15 +373,34 @@ class ApiClient(context: Context) {
             .build()
     }
 
-    /** 同步执行（必须在后台线程调用），统一处理 401/HTTP 错误。 */
+    /**
+     * 同步执行（必须在后台线程调用），统一处理 401/HTTP 错误。
+     * 日志只记方法/路径/状态码/耗时与业务错误信息，绝不记请求体与 token。
+     */
     private fun execute(request: Request): String {
+        val path = request.url.encodedPath
+        val started = System.currentTimeMillis()
         val response = try {
             httpClient.newCall(request).execute()
         } catch (e: IOException) {
+            AppLogger.e(
+                "Api",
+                "${request.method} $path 网络错误 ${System.currentTimeMillis() - started}ms: ${e.message}"
+            )
             throw ApiException("网络错误：${e.message ?: "无法连接服务器"}")
         }
         response.use {
             val body = it.body?.string().orEmpty()
+            val ms = System.currentTimeMillis() - started
+            // 业务错误在信封里（HTTP 200 + code=-1），把 code/message 记进日志方便定位
+            val envelope = runCatching {
+                val root = JSONObject(body)
+                val code = root.optInt("code", 0)
+                if (code != 0) " code=$code msg=${root.optString("message")}" else ""
+            }.getOrDefault(if (ApiParser.isHtml(body)) " (返回网页，非JSON)" else "")
+            val line = "${request.method} $path HTTP ${it.code} ${ms}ms$envelope"
+            if (it.isSuccessful && envelope.isEmpty()) AppLogger.d("Api", line)
+            else AppLogger.w("Api", line)
             when {
                 it.code == 401 ->
                     throw ApiException("登录已过期，请重新登录", unauthorized = true)
@@ -394,15 +418,27 @@ class ApiClient(context: Context) {
     }
 
     fun login(username: String, password: String, onResult: (Result<Pair<String, String>>) -> Unit) {
+        // 只记用户名与服务器，绝不记密码
+        AppLogger.i("Auth", "登录尝试 user=$username server=$baseUrl")
         val json = JSONObject().put("username", username).put("password", password)
         async(onResult) {
-            ApiParser.parseLogin(execute(jsonPost("/api/auth/login", json, withAuth = false)), username)
+            try {
+                val (token, userName) = ApiParser.parseLogin(
+                    execute(jsonPost("/api/auth/login", json, withAuth = false)), username
+                )
+                AppLogger.i("Auth", "登录成功 user=$userName token=${LogCore.maskToken(token)}")
+                token to userName
+            } catch (e: Exception) {
+                AppLogger.w("Auth", "登录失败 user=$username: ${e.message}")
+                throw e
+            }
         }
     }
 
     fun session(onResult: (Result<String>) -> Unit) {
         async(onResult) {
             try {
+                AppLogger.d("Auth", "校验登录态 server=$baseUrl legacy=${isLegacy()}")
                 ApiParser.parseEnvelope(execute(request("/api/auth/session").build()))
                     ?.optString("userName").orEmpty()
                     .ifBlank { SessionStore.userName(appContext).orEmpty() }
@@ -411,6 +447,7 @@ class ApiClient(context: Context) {
                 // 旧版没有 session 接口，用 paged 探活：401 说明 token 失效
                 markLegacy()
                 legacyPaged(pageIndex = 1, pageSize = 1)
+                AppLogger.i("Auth", "旧版服务端探活成功 user=${SessionStore.userName(appContext)}")
                 SessionStore.userName(appContext).orEmpty()
             }
         }
@@ -422,6 +459,11 @@ class ApiClient(context: Context) {
         authorName: String? = null,
         onResult: (Result<FeedPage>) -> Unit
     ) {
+        AppLogger.d(
+            "Feed",
+            "加载 type=${type ?: "全部"} author=${authorName ?: authorId ?: "-"} " +
+                "keyword=${keyword ?: "-"} order=$order page=$pageIndex legacy=${isLegacy()}"
+        )
         async(onResult) {
             if (isLegacy()) {
                 legacyFeed(type, authorId, authorName, keyword, order, seed, pageIndex, pageSize)

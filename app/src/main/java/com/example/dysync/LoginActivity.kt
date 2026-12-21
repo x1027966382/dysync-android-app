@@ -44,10 +44,14 @@ class LoginActivity : AppCompatActivity() {
                 runOnUiThread {
                     setLoading(false)
                     if (result.isSuccess) {
+                        AppLogger.i("Auth", "登录态有效，自动进入 user=${result.getOrNull()}")
                         openFeed()
                     } else if ((result.exceptionOrNull() as? ApiException)?.unauthorized == true) {
+                        AppLogger.w("Auth", "登录态已过期")
                         SessionStore.clearSession(this)
                         showError("登录已过期，请重新登录")
+                    } else {
+                        AppLogger.w("Auth", "登录态校验失败: ${result.exceptionOrNull()?.message}")
                     }
                     // 网络错误时留在登录页，让用户改地址或重试
                 }
