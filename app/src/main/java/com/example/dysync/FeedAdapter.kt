@@ -163,8 +163,10 @@ class FeedAdapter(
             boundItem = item
             authorText.text = "@${item.author.ifBlank { "未知博主" }}"
             titleText.text = item.title.ifBlank { "（无标题）" }
-            typeBadge.text = item.typeName
-            typeBadge.visibility = if (item.typeName.isBlank()) View.GONE else View.VISIBLE
+            // bridge 条目带收藏夹/合集名时优先显示它
+            val badge = item.cateName.ifBlank { item.typeName }
+            typeBadge.text = badge
+            typeBadge.visibility = if (badge.isBlank()) View.GONE else View.VISIBLE
             timeText.text = ""
             progressBar.progress = 0
             speedButton.text = speedLabel
@@ -172,7 +174,7 @@ class FeedAdapter(
             boostIndicator.visibility = View.GONE
             centerPlayIcon.visibility = View.GONE
             coverImage.visibility = View.VISIBLE
-            // 旧版服务端没有 cover/avatar 接口，用实体里的远程 URL
+            // 旧版用实体远程 URL；bridge 已解析成带 token 的绝对地址
             coverImage.load(item.coverUrl.ifBlank { api.coverUrl(item.id) }) {
                 crossfade(true)
             }

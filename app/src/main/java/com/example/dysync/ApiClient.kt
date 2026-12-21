@@ -15,6 +15,23 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
+/**
+ * 服务器模式：
+ * - [BRIDGE] 连 dysync-bridge 中间层（登录时探活 /api/health 自动识别）；
+ * - [DIRECT] 直连抖小云（新版 feed 接口或旧版 paged 降级，见 ApiClient）。
+ * 按服务器地址分别持久化，切换地址互不影响；未探测过的地址默认直连，
+ * 保证老用户升级后行为不变。
+ */
+enum class ServerMode(val storageValue: String, val label: String) {
+    BRIDGE("bridge", "dysync-bridge 中间层"),
+    DIRECT("direct", "直连抖小云");
+
+    companion object {
+        fun fromStorage(value: String?): ServerMode =
+            entries.firstOrNull { it.storageValue == value } ?: DIRECT
+    }
+}
+
 /** 登录会话与服务器地址，存默认 SharedPreferences（与设置页 target_url 共用）。 */
 object SessionStore {
     private const val KEY_TOKEN = "auth_token"
@@ -64,6 +81,20 @@ object SessionStore {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
             .putBoolean(legacyKey(baseUrl), legacy).apply()
     }
+
+    private fun modeKey(baseUrl: String) = "server_mode_$baseUrl"
+
+    /** 该地址上次探测到的模式；从未探测过返回直连（老用户升级行为不变）。 */
+    fun serverMode(context: Context, baseUrl: String): ServerMode =
+        ServerMode.fromStorage(
+            PreferenceManager.getDefaultSharedPreferences(context)
+                .getString(modeKey(baseUrl), null)
+        )
+
+    fun setServerMode(context: Context, baseUrl: String, mode: ServerMode) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putString(modeKey(baseUrl), mode.storageValue).apply()
+    }
 }
 
 data class FeedItem(
@@ -80,7 +111,17 @@ data class FeedItem(
     val isImagePost: Boolean,
     /** 旧版服务端没有 cover 接口，封面/头像直接用实体里的远程 URL；为空时拼接口地址。 */
     val coverUrl: String = "",
-    val avatarUrl: String = ""
+    val avatarUrl: String = "",
+    /** bridge 返回的相对播放路径，ApiClient 解析成带 token 的绝对地址后填入。 */
+    val playUrl: String = "",
+    /** bridge：自定义收藏夹/合集/短剧的分类 id 与名称。 */
+    val cateId: String = "",
+    val cateName: String = "",
+    val tags: List<String> = emptyList(),
+    /** bridge 详情字段（阶段三补全前多为 0）。 */
+    val durationMs: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 data class FeedPage(val items: List<FeedItem>, val total: Int, val pageIndex: Int, val pageSize: Int)
@@ -96,10 +137,25 @@ data class AuthorItem(
 
 data class AuthorPage(val items: List<AuthorItem>, val total: Int, val pageIndex: Int, val pageSize: Int)
 
+/** bridge summary 里的收藏夹/合集/短剧条目（type: 5收藏夹 6合集 7短剧）。 */
+data class CollectionItem(
+    val id: String,
+    val name: String,
+    val type: Int,
+    val count: Int,
+    val coverUrl: String = ""
+)
+
 data class FeedSummary(
     val total: Int, val favorite: Int, val collect: Int,
-    val follow: Int, val mix: Int, val series: Int, val authors: Int
+    val follow: Int, val mix: Int, val series: Int, val authors: Int,
+    /** bridge 独有：自定义收藏夹（type=5）总数与收藏夹/合集/短剧列表。 */
+    val customCollect: Int = 0,
+    val collections: List<CollectionItem> = emptyList()
 )
+
+/** 登录结果：token、用户名与探测到的服务器模式。 */
+data class LoginResult(val token: String, val userName: String, val mode: ServerMode)
 
 /**
  * @param unauthorized 登录失效（401），调用方应回登录页。
@@ -173,6 +229,47 @@ object ApiParser {
         return token to userName
     }
 
+    /**
+     * 判断 /api/health 响应是不是 dysync-bridge。
+     * 要求信封 code=0 且 data.status="ok"，并带 bridge 特有的 totalVideos
+     * 与 version/upstream 字段，避免把其它服务的健康检查误判成 bridge。
+     * 任何解析失败都返回 false（按直连抖小云处理）。
+     */
+    fun isBridgeHealth(body: String): Boolean {
+        if (isHtml(body)) return false
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return false
+        if (root.optInt("code", -1) != 0) return false
+        val data = root.optJSONObject("data") ?: return false
+        return data.optString("status") == "ok" &&
+            data.has("totalVideos") &&
+            (data.has("version") || data.has("upstream"))
+    }
+
+    /** 时间字段兼容字符串（直连）与 epoch 毫秒数字（bridge）；数字转字符串交给 DetailFormat。 */
+    private fun timeString(obj: JSONObject, key: String): String {
+        val value = obj.opt(key) ?: return ""
+        return when (value) {
+            is Number -> if (value.toLong() > 0) value.toLong().toString() else ""
+            else -> value.toString().takeIf { it != "null" }.orEmpty()
+        }
+    }
+
+    /** 可空字符串字段：JSON null 时 optString 会返回 "null"，统一洗成空串。 */
+    private fun cleanString(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "" else obj.optString(key).takeIf { it != "null" }.orEmpty()
+
+    private fun stringList(obj: JSONObject, key: String): List<String> {
+        val arr = obj.optJSONArray(key) ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).takeIf { it.isNotBlank() }
+        }
+    }
+
+    /**
+     * 信息流条目：直连新版与 bridge 字段同名，bridge 额外带相对媒体路径
+     * （coverUrl/avatarUrl/playUrl）、cateId/cateName/tags 与数值时间。
+     * 相对路径在这里原样保留，ApiClient 负责拼服务器地址与 token。
+     */
     fun parseFeedItem(obj: JSONObject): FeedItem = FeedItem(
         id = obj.optString("id"),
         title = obj.optString("title"),
@@ -180,56 +277,90 @@ object ApiParser {
         authorId = obj.optString("authorId"),
         type = obj.optString("type"),
         typeName = obj.optString("typeName"),
-        createTime = obj.optString("createTime"),
-        syncTime = obj.optString("syncTime"),
+        createTime = timeString(obj, "createTime"),
+        syncTime = timeString(obj, "syncTime"),
         resolution = obj.optString("resolution"),
         fileSize = obj.optLong("fileSize", 0L),
-        isImagePost = obj.optBoolean("isImagePost", false)
+        isImagePost = obj.optBoolean("isImagePost", false) || obj.optString("type") == "image",
+        coverUrl = cleanString(obj, "coverUrl"),
+        avatarUrl = cleanString(obj, "avatarUrl"),
+        playUrl = cleanString(obj, "playUrl"),
+        cateId = cleanString(obj, "cateId"),
+        cateName = cleanString(obj, "cateName"),
+        tags = stringList(obj, "tags"),
+        durationMs = obj.optLong("durationMs", 0L),
+        width = obj.optInt("width", 0),
+        height = obj.optInt("height", 0)
     )
+
+    /** bridge 视频详情：信封 data 就是单个条目对象。 */
+    fun parseVideoDetail(body: String): FeedItem? {
+        val data = parseEnvelope(body) ?: return null
+        return parseFeedItem(data).takeIf { it.id.isNotBlank() }
+    }
 
     fun parseFeedPage(body: String): FeedPage {
         val data = parseEnvelope(body) ?: return FeedPage(emptyList(), 0, 1, 0)
-        val arr: JSONArray = data.optJSONArray("data") ?: JSONArray()
+        // 直连新版列表在 data.data，bridge 同时给 data.items 与 data.data
+        val arr: JSONArray = data.optJSONArray("items")
+            ?: data.optJSONArray("data") ?: JSONArray()
         val items = (0 until arr.length()).mapNotNull { i ->
             arr.optJSONObject(i)?.let { parseFeedItem(it) }?.takeIf { it.id.isNotBlank() }
         }
         return FeedPage(
             items = items,
             total = data.optInt("total", items.size),
-            pageIndex = data.optInt("pageIndex", 1),
+            // bridge 页码字段是 page（也兼容 pageIndex），直连是 pageIndex
+            pageIndex = data.optInt("pageIndex", data.optInt("page", 1)),
             pageSize = data.optInt("pageSize", items.size)
         )
     }
 
     fun parseAuthorPage(body: String): AuthorPage {
         val data = parseEnvelope(body) ?: return AuthorPage(emptyList(), 0, 1, 0)
-        val arr: JSONArray = data.optJSONArray("data") ?: JSONArray()
+        val arr: JSONArray = data.optJSONArray("items")
+            ?: data.optJSONArray("data") ?: JSONArray()
         val items = (0 until arr.length()).mapNotNull { i ->
             arr.optJSONObject(i)?.let {
                 AuthorItem(
                     authorId = it.optString("authorId"),
                     name = it.optString("name"),
                     count = it.optInt("count", 0),
-                    latestSyncTime = it.optString("latestSyncTime"),
-                    sampleVideoId = it.optString("sampleVideoId")
+                    latestSyncTime = timeString(it, "latestSyncTime"),
+                    sampleVideoId = it.optString("sampleVideoId"),
+                    avatarUrl = cleanString(it, "avatarUrl")
                 )
             }?.takeIf { it.authorId.isNotBlank() }
         }
         return AuthorPage(
             items = items,
             total = data.optInt("total", items.size),
-            pageIndex = data.optInt("pageIndex", 1),
+            pageIndex = data.optInt("pageIndex", data.optInt("page", 1)),
             pageSize = data.optInt("pageSize", items.size)
         )
     }
 
     fun parseSummary(body: String): FeedSummary {
         val data = parseEnvelope(body) ?: return FeedSummary(0, 0, 0, 0, 0, 0, 0)
+        val collectionsArr = data.optJSONArray("collections") ?: JSONArray()
+        val collections = (0 until collectionsArr.length()).mapNotNull { i ->
+            collectionsArr.optJSONObject(i)?.let {
+                CollectionItem(
+                    id = it.optString("id"),
+                    name = it.optString("name"),
+                    type = it.optInt("type", 0),
+                    count = it.optInt("count", 0),
+                    coverUrl = cleanString(it, "coverUrl")
+                )
+            }?.takeIf { it.id.isNotBlank() }
+        }
         return FeedSummary(
             total = data.optInt("total"), favorite = data.optInt("favorite"),
             collect = data.optInt("collect"), follow = data.optInt("follow"),
             mix = data.optInt("mix"), series = data.optInt("series"),
-            authors = data.optInt("authors")
+            authors = data.optInt("authors"),
+            customCollect = data.optInt("customCollect"),
+            collections = collections
         )
     }
 
@@ -308,17 +439,64 @@ object ApiParser {
 }
 
 /**
+ * 媒体地址解析（纯逻辑，可单测）：
+ * - bridge 返回相对路径（/api/video/{id}/play 等），拼服务器地址，
+ *   并带 ?token= 鉴权（ExoPlayer/Coil/系统下载都走这个地址，无需请求头）；
+ * - 直连模式媒体接口匿名，绝对 URL 原样返回，相对路径只拼地址不带 token。
+ */
+object MediaUrls {
+
+    fun resolve(baseUrl: String, raw: String, token: String?, bridge: Boolean): String {
+        val value = raw.trim()
+        if (value.isEmpty() || value == "null") return ""
+        val absolute = when {
+            value.startsWith("http://") || value.startsWith("https://") -> value
+            value.startsWith("/") -> baseUrl.trimEnd('/') + value
+            else -> baseUrl.trimEnd('/') + "/" + value
+        }
+        if (!bridge || token.isNullOrBlank()) return absolute
+        // 只给本服务器的地址带 token，第三方 CDN 地址不带（也避免泄露）
+        if (!absolute.startsWith(baseUrl.trimEnd('/'))) return absolute
+        if (absolute.contains("token=")) return absolute
+        val sep = if (absolute.contains('?')) "&" else "?"
+        return absolute + sep + "token=" + encodeQueryValue(token)
+    }
+
+    /** JWT 只含 URL 安全字符，这里仍做保守编码，空格用 %20 而不是 +。 */
+    private fun encodeQueryValue(value: String): String {
+        val sb = StringBuilder()
+        for (byte in value.toByteArray(Charsets.UTF_8)) {
+            val c = byte.toInt().toChar()
+            if (c.isLetterOrDigit() || c in "-._~") sb.append(c)
+            else sb.append('%').append("%02X".format(byte.toInt() and 0xFF))
+        }
+        return sb.toString()
+    }
+}
+
+/**
  * 抖小云 API 客户端。所有请求走同一个 OkHttpClient，
  * 代理开启时与 WebView 一样走 HTTP 代理，播放流也复用它。
  * 回调在后台线程触发，调用方负责切回主线程。
  *
  * 兼容旧版服务端：新版 feed 系列接口不存在时（返回 SPA 网页），
  * 自动降级到 POST /api/video/paged，并按服务器地址记住。
+ *
+ * 服务器模式：登录/校验会话时先探活 GET /api/health，识别为 dysync-bridge
+ * 就走 bridge 接口（/api/feed、/api/summary、/api/authors、媒体带 token），
+ * 否则直连抖小云（新版 feed + 旧版 paged 降级）。模式按地址持久化，
+ * 日常请求直接用记住的模式，不再每次探活。
  */
 class ApiClient(context: Context) {
 
     private val appContext = context.applicationContext
     val baseUrl: String = SessionStore.baseUrl(appContext)
+
+    /** 当前模式（构造时读持久化值，登录探测后更新）。 */
+    var mode: ServerMode = SessionStore.serverMode(appContext, baseUrl)
+        private set
+
+    val isBridge: Boolean get() = mode == ServerMode.BRIDGE
 
     val httpClient: OkHttpClient = buildClient(appContext)
 
@@ -340,9 +518,41 @@ class ApiClient(context: Context) {
         private const val LEGACY_MAX_FETCHES = 5
     }
 
-    fun playUrl(videoId: String) = "$baseUrl/api/video/play/$videoId"
-    fun coverUrl(videoId: String) = "$baseUrl/api/video/cover/$videoId"
-    fun avatarUrl(videoId: String) = "$baseUrl/api/video/avatar/$videoId"
+    private fun mediaUrl(path: String): String =
+        MediaUrls.resolve(baseUrl, path, SessionStore.token(appContext), isBridge)
+
+    /** 播放地址：bridge 为 /api/video/{id}/play?token=，直连为匿名 /api/video/play/{id}。 */
+    fun playUrl(videoId: String): String =
+        if (isBridge) mediaUrl("/api/video/$videoId/play")
+        else "$baseUrl/api/video/play/$videoId"
+
+    /** 优先用条目自带的 playUrl（bridge 相对路径），没有再按 id 拼。 */
+    fun playUrl(item: FeedItem): String =
+        item.playUrl.takeIf { it.isNotBlank() }
+            ?.let { MediaUrls.resolve(baseUrl, it, SessionStore.token(appContext), isBridge) }
+            ?: playUrl(item.id)
+
+    fun coverUrl(videoId: String): String =
+        if (isBridge) mediaUrl("/api/video/$videoId/cover")
+        else "$baseUrl/api/video/cover/$videoId"
+
+    fun avatarUrl(videoId: String): String =
+        if (isBridge) mediaUrl("/api/video/$videoId/avatar")
+        else "$baseUrl/api/video/avatar/$videoId"
+
+    /** 把 bridge 条目里的相对媒体路径解析成可直接加载的绝对地址（带 token）。 */
+    private fun resolveItem(item: FeedItem): FeedItem {
+        if (!isBridge) return item
+        val token = SessionStore.token(appContext)
+        return item.copy(
+            coverUrl = MediaUrls.resolve(baseUrl, item.coverUrl, token, bridge = true),
+            avatarUrl = MediaUrls.resolve(baseUrl, item.avatarUrl, token, bridge = true),
+            playUrl = MediaUrls.resolve(baseUrl, item.playUrl, token, bridge = true)
+        )
+    }
+
+    private fun resolvePage(page: FeedPage): FeedPage =
+        if (isBridge) page.copy(items = page.items.map { resolveItem(it) }) else page
 
     private fun isLegacy() = SessionStore.isLegacyServer(appContext, baseUrl)
 
@@ -376,8 +586,12 @@ class ApiClient(context: Context) {
     /**
      * 同步执行（必须在后台线程调用），统一处理 401/HTTP 错误。
      * 日志只记方法/路径/状态码/耗时与业务错误信息，绝不记请求体与 token。
+     *
+     * @param unauthorizedAsExpired 401 是否按“登录过期”处理。登录请求本身传 false：
+     *        bridge 密码错误回 HTTP 401 + {code:401,message}，要把服务端消息
+     *        原样给用户，而不是误报“登录已过期”。
      */
-    private fun execute(request: Request): String {
+    private fun execute(request: Request, unauthorizedAsExpired: Boolean = true): String {
         val path = request.url.encodedPath
         val started = System.currentTimeMillis()
         val response = try {
@@ -401,11 +615,19 @@ class ApiClient(context: Context) {
             val line = "${request.method} $path HTTP ${it.code} ${ms}ms$envelope"
             if (it.isSuccessful && envelope.isEmpty()) AppLogger.d("Api", line)
             else AppLogger.w("Api", line)
+            // bridge 的错误信封 {code:<HTTP状态>,message}，把 message 透传给用户
+            val serverMessage = runCatching {
+                JSONObject(body).optString("message")
+            }.getOrDefault("")
             when {
-                it.code == 401 ->
+                it.code == 401 && unauthorizedAsExpired ->
                     throw ApiException("登录已过期，请重新登录", unauthorized = true)
+                it.code == 401 ->
+                    throw ApiException(serverMessage.ifBlank { "用户名或密码错误" })
                 !it.isSuccessful ->
-                    throw ApiException("服务器错误 HTTP ${it.code}")
+                    throw ApiException(
+                        serverMessage.ifBlank { "服务器错误 HTTP ${it.code}" }
+                    )
                 else -> return body
             }
         }
@@ -417,17 +639,68 @@ class ApiClient(context: Context) {
         }.start()
     }
 
-    fun login(username: String, password: String, onResult: (Result<Pair<String, String>>) -> Unit) {
+    /**
+     * 探活识别服务器模式（同步，必须在后台线程调用）。
+     * 返回 BRIDGE/DIRECT 表示服务器有响应且已判定；返回 null 表示网络层
+     * 没连上（无法判定），调用方不要因此覆盖已记住的模式。
+     * 探测用短超时，避免直连旧版时登录多等太久。
+     */
+    private fun probeMode(): ServerMode? {
+        val probeClient = httpClient.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder().url(url("/api/health")).build()
+        return try {
+            probeClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val detected = if (response.isSuccessful && ApiParser.isBridgeHealth(body)) {
+                    ServerMode.BRIDGE
+                } else {
+                    ServerMode.DIRECT
+                }
+                AppLogger.i(
+                    "Auth",
+                    "服务器模式探测 server=$baseUrl health=HTTP ${response.code} -> ${detected.label}"
+                )
+                detected
+            }
+        } catch (e: IOException) {
+            AppLogger.w("Auth", "服务器模式探测失败（按已记住的模式继续）server=$baseUrl: ${e.message}")
+            null
+        }
+    }
+
+    private fun rememberMode(detected: ServerMode) {
+        mode = detected
+        SessionStore.setServerMode(appContext, baseUrl, detected)
+    }
+
+    fun login(username: String, password: String, onResult: (Result<LoginResult>) -> Unit) {
         // 只记用户名与服务器，绝不记密码
         AppLogger.i("Auth", "登录尝试 user=$username server=$baseUrl")
         val json = JSONObject().put("username", username).put("password", password)
         async(onResult) {
             try {
+                // 先探活识别模式：bridge 与直连登录接口同路径同字段，
+                // 区别在后续数据接口与媒体鉴权，探测结果决定走哪套。
+                val detected = probeMode()
                 val (token, userName) = ApiParser.parseLogin(
-                    execute(jsonPost("/api/auth/login", json, withAuth = false)), username
+                    execute(
+                        jsonPost("/api/auth/login", json, withAuth = false),
+                        unauthorizedAsExpired = false
+                    ),
+                    username
                 )
-                AppLogger.i("Auth", "登录成功 user=$userName token=${LogCore.maskToken(token)}")
-                token to userName
+                // 探测没连上但登录成功：health 不通说明大概率不是 bridge，按直连记。
+                val finalMode = detected ?: ServerMode.DIRECT
+                rememberMode(finalMode)
+                AppLogger.i(
+                    "Auth",
+                    "登录成功 user=$userName mode=${finalMode.label} " +
+                        "token=${LogCore.maskToken(token)}"
+                )
+                LoginResult(token, userName, finalMode)
             } catch (e: Exception) {
                 AppLogger.w("Auth", "登录失败 user=$username: ${e.message}")
                 throw e
@@ -437,18 +710,31 @@ class ApiClient(context: Context) {
 
     fun session(onResult: (Result<String>) -> Unit) {
         async(onResult) {
-            try {
-                AppLogger.d("Auth", "校验登录态 server=$baseUrl legacy=${isLegacy()}")
-                ApiParser.parseEnvelope(execute(request("/api/auth/session").build()))
-                    ?.optString("userName").orEmpty()
-                    .ifBlank { SessionStore.userName(appContext).orEmpty() }
-            } catch (e: ApiException) {
-                if (!e.notJson) throw e
-                // 旧版没有 session 接口，用 paged 探活：401 说明 token 失效
-                markLegacy()
-                legacyPaged(pageIndex = 1, pageSize = 1)
-                AppLogger.i("Auth", "旧版服务端探活成功 user=${SessionStore.userName(appContext)}")
+            // 地址没变但服务端换了（比如刚部署 bridge）也能识别：
+            // 探活有明确结果就更新模式，网络不通则沿用记住的模式。
+            probeMode()?.let { rememberMode(it) }
+            AppLogger.d(
+                "Auth",
+                "校验登录态 server=$baseUrl mode=${mode.label} legacy=${isLegacy()}"
+            )
+            if (isBridge) {
+                // bridge 没有 session 接口，用 summary 验 token（401 即过期）
+                ApiParser.parseSummary(execute(request("/api/summary").build()))
+                AppLogger.i("Auth", "bridge 登录态有效 user=${SessionStore.userName(appContext)}")
                 SessionStore.userName(appContext).orEmpty()
+            } else {
+                try {
+                    ApiParser.parseEnvelope(execute(request("/api/auth/session").build()))
+                        ?.optString("userName").orEmpty()
+                        .ifBlank { SessionStore.userName(appContext).orEmpty() }
+                } catch (e: ApiException) {
+                    if (!e.notJson) throw e
+                    // 旧版没有 session 接口，用 paged 探活：401 说明 token 失效
+                    markLegacy()
+                    legacyPaged(pageIndex = 1, pageSize = 1)
+                    AppLogger.i("Auth", "旧版服务端探活成功 user=${SessionStore.userName(appContext)}")
+                    SessionStore.userName(appContext).orEmpty()
+                }
             }
         }
     }
@@ -457,28 +743,50 @@ class ApiClient(context: Context) {
         type: String?, authorId: String?, keyword: String?,
         order: String, seed: Int, pageIndex: Int, pageSize: Int = 20,
         authorName: String? = null,
+        cateId: String? = null,
         onResult: (Result<FeedPage>) -> Unit
     ) {
         AppLogger.d(
             "Feed",
-            "加载 type=${type ?: "全部"} author=${authorName ?: authorId ?: "-"} " +
-                "keyword=${keyword ?: "-"} order=$order page=$pageIndex legacy=${isLegacy()}"
+            "加载 type=${type ?: "全部"} cate=${cateId ?: "-"} " +
+                "author=${authorName ?: authorId ?: "-"} " +
+                "keyword=${keyword ?: "-"} order=$order page=$pageIndex " +
+                "mode=${mode.label} legacy=${isLegacy()}"
         )
         async(onResult) {
-            if (isLegacy()) {
-                legacyFeed(type, authorId, authorName, keyword, order, seed, pageIndex, pageSize)
-            } else {
-                try {
+            when {
+                isBridge -> {
+                    // bridge: type=all|favorite|collect|follow|custom|mix|series，
+                    // cateId 指定单个收藏夹/合集/短剧，seed 保证随机翻页不重不漏
                     val params = mapOf(
-                        "type" to type, "authorId" to authorId, "keyword" to keyword,
+                        "type" to (type ?: "all"), "cateId" to cateId,
+                        "authorId" to authorId, "keyword" to keyword,
                         "order" to order, "seed" to seed.toString(),
-                        "pageIndex" to pageIndex.toString(), "pageSize" to pageSize.toString()
+                        "page" to pageIndex.toString(), "pageSize" to pageSize.toString()
                     )
-                    ApiParser.parseFeedPage(execute(request("/api/video/feed", params).build()))
-                } catch (e: ApiException) {
-                    if (!e.notJson) throw e
-                    markLegacy()
+                    resolvePage(
+                        ApiParser.parseFeedPage(execute(request("/api/feed", params).build()))
+                    )
+                }
+                isLegacy() ->
                     legacyFeed(type, authorId, authorName, keyword, order, seed, pageIndex, pageSize)
+                else -> {
+                    try {
+                        val params = mapOf(
+                            "type" to type, "authorId" to authorId, "keyword" to keyword,
+                            "order" to order, "seed" to seed.toString(),
+                            "pageIndex" to pageIndex.toString(), "pageSize" to pageSize.toString()
+                        )
+                        ApiParser.parseFeedPage(
+                            execute(request("/api/video/feed", params).build())
+                        )
+                    } catch (e: ApiException) {
+                        if (!e.notJson) throw e
+                        markLegacy()
+                        legacyFeed(
+                            type, authorId, authorName, keyword, order, seed, pageIndex, pageSize
+                        )
+                    }
                 }
             }
         }
@@ -486,15 +794,20 @@ class ApiClient(context: Context) {
 
     fun summary(onResult: (Result<FeedSummary>) -> Unit) {
         async(onResult) {
-            if (isLegacy()) {
-                legacySummary()
-            } else {
-                try {
-                    ApiParser.parseSummary(execute(request("/api/video/feed/summary").build()))
-                } catch (e: ApiException) {
-                    if (!e.notJson) throw e
-                    markLegacy()
-                    legacySummary()
+            when {
+                isBridge ->
+                    ApiParser.parseSummary(execute(request("/api/summary").build()))
+                isLegacy() -> legacySummary()
+                else -> {
+                    try {
+                        ApiParser.parseSummary(
+                            execute(request("/api/video/feed/summary").build())
+                        )
+                    } catch (e: ApiException) {
+                        if (!e.notJson) throw e
+                        markLegacy()
+                        legacySummary()
+                    }
                 }
             }
         }
@@ -505,23 +818,57 @@ class ApiClient(context: Context) {
         onResult: (Result<AuthorPage>) -> Unit
     ) {
         async(onResult) {
-            if (isLegacy()) {
-                legacyAuthors(keyword)
-            } else {
-                try {
+            when {
+                isBridge -> {
+                    // bridge 博主排序参数是 sort=count|recent，页码是 page
                     val params = mapOf(
-                        "keyword" to keyword, "order" to order,
-                        "pageIndex" to pageIndex.toString(), "pageSize" to pageSize.toString()
+                        "keyword" to keyword,
+                        "sort" to if (order == "recent") "recent" else "count",
+                        "page" to pageIndex.toString(), "pageSize" to pageSize.toString()
                     )
-                    ApiParser.parseAuthorPage(
-                        execute(request("/api/video/feed/authors", params).build())
+                    val page = ApiParser.parseAuthorPage(
+                        execute(request("/api/authors", params).build())
                     )
-                } catch (e: ApiException) {
-                    if (!e.notJson) throw e
-                    markLegacy()
-                    legacyAuthors(keyword)
+                    val token = SessionStore.token(appContext)
+                    page.copy(
+                        items = page.items.map { author ->
+                            author.copy(
+                                avatarUrl = MediaUrls.resolve(
+                                    baseUrl, author.avatarUrl, token, bridge = true
+                                )
+                            )
+                        }
+                    )
+                }
+                isLegacy() -> legacyAuthors(keyword)
+                else -> {
+                    try {
+                        val params = mapOf(
+                            "keyword" to keyword, "order" to order,
+                            "pageIndex" to pageIndex.toString(),
+                            "pageSize" to pageSize.toString()
+                        )
+                        ApiParser.parseAuthorPage(
+                            execute(request("/api/video/feed/authors", params).build())
+                        )
+                    } catch (e: ApiException) {
+                        if (!e.notJson) throw e
+                        markLegacy()
+                        legacyAuthors(keyword)
+                    }
                 }
             }
+        }
+    }
+
+    /** bridge 视频详情（GET /api/video/{id}）；直连模式没有对应接口，返回失败。 */
+    fun videoDetail(videoId: String, onResult: (Result<FeedItem>) -> Unit) {
+        async(onResult) {
+            if (!isBridge) throw ApiException("直连模式无视频详情接口")
+            val item = ApiParser.parseVideoDetail(
+                execute(request("/api/video/$videoId").build())
+            ) ?: throw ApiException("视频不存在")
+            resolveItem(item)
         }
     }
 

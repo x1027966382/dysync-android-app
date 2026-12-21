@@ -20,6 +20,7 @@ class DysyncApplication : Application(), ImageLoaderFactory {
             "App",
             "启动 version=$version android=${Build.VERSION.RELEASE}(API ${Build.VERSION.SDK_INT}) " +
                 "device=${Build.MANUFACTURER} ${Build.MODEL} server=$baseUrl " +
+                "mode=${SessionStore.serverMode(this, baseUrl).label} " +
                 "legacy=${SessionStore.isLegacyServer(this, baseUrl)} " +
                 "user=${SessionStore.userName(this) ?: "未登录"} " +
                 "token=${LogCore.maskToken(SessionStore.token(this))}"

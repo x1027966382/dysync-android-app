@@ -1,24 +1,41 @@
 # DysyncApp — 抖小云 Android 客户端
 
-原生竖屏播放器：直接调抖小云（dysync.net）服务端 API 获取视频数据，像刷抖音一样上下滑播放同步到 NAS 的抖音视频。不再是 WebView 套壳；Web 界面保留为「管理页」，处理同步配置等低频功能。
+原生竖屏播放器：调服务端 API 获取视频数据，像刷抖音一样上下滑播放同步到 NAS 的抖音视频。支持两种连接方式——连 **dysync-bridge 中间层**（推荐，Rust 服务跑在 NAS Docker 里，统一接口+本地索引）或**直连抖小云**（dysync.net，新旧版都兼容）。登录时自动探测识别模式。不再是 WebView 套壳；Web 界面保留为「管理页」，处理同步配置等低频功能（直连模式）。
 
 ## 功能特性
 
 - **抖音式信息流** — 全屏竖屏播放，上下滑切换，自动连播，下一条预加载；播放模式可切换单曲循环/随机播放/顺序播放（右侧按钮，选择会记住）
-- **分类页签** — 全部（随机刷）/ 喜欢 / 收藏 / 关注 / 合集 / 短剧，页签带各分类视频数
+- **分类页签** — 全部（随机刷）/ 喜欢 / 收藏 / 关注 / 合集 / 短剧，页签带各分类视频数；bridge 模式多一个「收藏夹」页签（自定义收藏夹，长按可选单个收藏夹）
 - **博主** — 博主网格列表，点进某位博主只刷他的视频；播放页点头像/作者名同样直达
 - **搜索** — 按标题或博主关键词搜索
 - **播放控制** — 单击暂停/播放、长按 2 倍速（按住期间显示提示，松手恢复选定倍速）、倍速切换（1.0/1.25/1.5/2.0）、静音、底部进度条拖动、时间显示；竖屏视频铺满裁切，横屏视频完整显示
 - **视频详情** — 右侧详情按钮查看标题/博主/分类/发布时间/分辨率/时长/大小/视频ID，可复制标题与ID、下载、进博主页
 - **下载** — 一键下载当前视频到系统 Download 文件夹
-- **原生登录** — 服务器地址 + 账号密码登录（默认账号 douyin），token 本地保存，过期自动回登录页
+- **原生登录** — 服务器地址 + 账号密码登录，token 本地保存，过期自动回登录页。连 bridge 填 `http://<NAS>:10202` + 部署时设置的 `ADMIN_USER/ADMIN_PASS`；直连抖小云填 `:10101` + 抖小云账号。登录时探活 `/api/health` 自动识别模式并记住（设置页与调试日志可见当前模式）
 - **代理穿透** — API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置，外网也能刷
 - **Web 管理页** — 设置里进入，同步配置/账号管理等在网页操作（文件上传、HTML5 全屏、长按复制链接、下载带 Cookie、自签名证书确认）
+- **2.3.0** — 支持连接 dysync-bridge 中间层：登录自动识别模式，bridge 下信息流/搜索（全文）/博主/收藏夹走中间层接口，播放/封面/头像带 token 鉴权，详情补标签与收藏夹信息；未部署 bridge 时仍可直连抖小云（旧版兼容保留）
 - **2.2.1** — 修复双播放器共享 LoadControl 导致切页签/预加载时播放报错卡住；登录防重复提交
 - **调试日志** — 设置 → 调试日志：查看/复制/分享/清空运行日志（接口、播放、倍速、下载、崩溃均记录，密码与完整 token 自动脱敏），出问题直接复制发给开发者
 - **Scheme 唤起** — `dysync://192.168.5.9:10101` 打开播放页；带路径的链接打开 Web 管理页对应页面
 
-## 服务端 API（dysync.net）
+## 服务端 API
+
+### dysync-bridge 中间层（推荐）
+
+登录时先探活 `GET /api/health`（信封 `code=0` 且 `data.status="ok"` 并带 `totalVideos`），识别为 bridge 后走下表接口，模式按服务器地址记住；探活不通或非 bridge 则直连抖小云。响应信封 `{code, data}`，错误 `{code:<HTTP状态>, message}`（登录密码错误回 HTTP 401 + message，App 原样提示）。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/health` | 探活识别（免鉴权） |
+| `POST /api/auth/login` | `{username,password}`（ADMIN_USER/ADMIN_PASS）→ `{token,expiresAt,userName}`，30 天 |
+| `GET /api/feed?type=all\|favorite\|collect\|follow\|custom\|mix\|series&cateId=&authorId=&keyword=&order=random\|latest\|oldest&seed=&page=&pageSize=` | 信息流（条目带相对 `playUrl/coverUrl/avatarUrl`、cateId/cateName/tags、epoch 毫秒时间） |
+| `GET /api/summary` | 分类准确计数 + `customCollect` + 收藏夹/合集/短剧列表（也用于校验登录态，bridge 无 session 接口） |
+| `GET /api/authors?keyword=&sort=count\|recent&page=&pageSize=` | 博主分页 |
+| `GET /api/video/{id}` | 视频详情 |
+| `GET /api/video/{id}/play` / `cover` / `avatar` | 媒体代理，需鉴权：App 用 `?token=` 拼地址（播放器/图片/系统下载共用） |
+
+### 直连抖小云（dysync.net）
 
 App 使用的接口（响应信封 `{code, data, message}`，`code=0` 成功）：
 
