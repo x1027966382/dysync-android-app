@@ -20,8 +20,16 @@ android {
     // 签名密钥只从环境变量读取，不在仓库里写死密码。
     // 没有密钥文件时 release 回退到 debug 签名，保证本地能构建；
     // CI 应通过 Secrets 注入固定密钥，否则每次构建签名不同、无法覆盖升级。
-    val ciKeystorePath = System.getenv("CI_KEYSTORE_PATH") ?: "ci-release.keystore"
-    val ciKeystoreFile = file(ciKeystorePath)
+    val ciKeystorePath = System.getenv("CI_KEYSTORE_PATH")
+    // CI 把 keystore 写在仓库根目录；file() 相对 app/ 解析会找不到，
+    // 之前因此一直回退 debug 签名。优先按根目录解析，其次 app/。
+    val ciKeystoreFile = when {
+        ciKeystorePath != null && rootProject.file(ciKeystorePath).exists() -> rootProject.file(ciKeystorePath)
+        ciKeystorePath != null && file(ciKeystorePath).exists() -> file(ciKeystorePath)
+        ciKeystorePath != null -> throw GradleException("CI_KEYSTORE_PATH=$ciKeystorePath not found (checked repo root and app/)")
+        rootProject.file("ci-release.keystore").exists() -> rootProject.file("ci-release.keystore")
+        else -> file("ci-release.keystore")
+    }
     signingConfigs {
         create("ciRelease") {
             storeFile = ciKeystoreFile
