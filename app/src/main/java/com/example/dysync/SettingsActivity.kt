@@ -194,16 +194,15 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val config = ProxyUtils.getProxyConfig(ctx)
         pref.summary = "正在测试 ${config.targetUrl} …"
         ioExecutor.execute {
-            val result = try {
-                val proxy = ProxyUtils.createProxy(config)
-                val conn = (if (proxy != null) {
-                    URL(config.targetUrl).openConnection(proxy)
-                } else {
-                    URL(config.targetUrl).openConnection()
-                }) as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.instanceFollowRedirects = false
+            // bridge 根路径回 404，先探 /api/health 识别，识别到就报 bridge 与视频总数；
+            // 不是 bridge（直连抖小云 health 回网页/404）再走原有根路径检查。
+            val bridgeTotal = probeBridgeHealth(config)
+            val result = if (bridgeTotal != null) {
+                SessionStore.setServerMode(ctx, config.targetUrl, ServerMode.BRIDGE)
+                "连接成功（dysync-bridge 中间层，视频 $bridgeTotal 条）" +
+                    if (config.isUsable) "（经代理 ${config.host}:${config.port}）" else ""
+            } else try {
+                val conn = openConnection(config, config.targetUrl)
                 val code = conn.responseCode
                 conn.disconnect()
                 "连接成功，HTTP $code" +
@@ -214,9 +213,44 @@ class SettingsFragment : PreferenceFragmentCompat() {
             AppLogger.i("Settings", "测试连接 ${config.targetUrl} -> $result")
             activity?.runOnUiThread {
                 pref.summary = result
+                if (bridgeTotal != null) {
+                    findPreference<Preference>("pref_server_mode")?.summary =
+                        "${ServerMode.BRIDGE.label}（${config.targetUrl}）"
+                }
                 toast(result)
             }
         }
+    }
+
+    /** 探活 bridge /api/health，成功返回视频总数；非 bridge/连不上都返回 null 走直连检查。 */
+    private fun probeBridgeHealth(config: ProxyUtils.ProxyConfig): Long? = try {
+        val conn = openConnection(config, "${config.targetUrl}/api/health")
+        conn.connectTimeout = 3000
+        conn.readTimeout = 3000
+        val total = if (conn.responseCode == 200) {
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            ApiParser.bridgeHealthTotalVideos(body)
+        } else null
+        conn.disconnect()
+        total
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun openConnection(
+        config: ProxyUtils.ProxyConfig,
+        url: String
+    ): HttpURLConnection {
+        val proxy = ProxyUtils.createProxy(config)
+        val conn = (if (proxy != null) {
+            URL(url).openConnection(proxy)
+        } else {
+            URL(url).openConnection()
+        }) as HttpURLConnection
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
+        conn.instanceFollowRedirects = false
+        return conn
     }
 
     private fun toast(msg: String) {
