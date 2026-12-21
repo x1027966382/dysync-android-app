@@ -1,0 +1,87 @@
+package com.example.dysync
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class PlaybackLogicTest {
+
+    @Test
+    fun boostRestoresSelectedSpeed() {
+        val state = SpeedState()
+        assertEquals(1.0f, state.effectiveSpeed)
+        assertTrue(state.startBoost())
+        assertEquals(2.0f, state.effectiveSpeed)
+        assertFalse(state.startBoost()) // 重复开始不重复触发
+        assertTrue(state.endBoost())
+        assertEquals(1.0f, state.effectiveSpeed)
+        assertFalse(state.endBoost())
+    }
+
+    @Test
+    fun cycleDuringBoostKeepsBoostUntilRelease() {
+        val state = SpeedState()
+        state.cycle() // 1.25
+        state.startBoost()
+        assertEquals(2.0f, state.effectiveSpeed)
+        state.cycle() // 选定 1.5，加速中实际速度仍是 2.0
+        assertEquals(1.5f, state.selectedSpeed)
+        assertEquals(2.0f, state.effectiveSpeed)
+        state.endBoost()
+        assertEquals(1.5f, state.effectiveSpeed) // 松手恢复到新选定倍速
+    }
+
+    @Test
+    fun cycleWrapsAround() {
+        val state = SpeedState()
+        repeat(4) { state.cycle() }
+        assertEquals(1.0f, state.selectedSpeed)
+        assertEquals("1.0x", state.label())
+    }
+
+    @Test
+    fun modeCycleAndStorage() {
+        assertEquals(PlaybackMode.RANDOM, PlaybackMode.LOOP.next())
+        assertEquals(PlaybackMode.SEQUENTIAL, PlaybackMode.RANDOM.next())
+        assertEquals(PlaybackMode.LOOP, PlaybackMode.SEQUENTIAL.next())
+        assertEquals(PlaybackMode.RANDOM, PlaybackMode.fromStorage("random"))
+        assertEquals(PlaybackMode.LOOP, PlaybackMode.fromStorage(null))
+        assertEquals(PlaybackMode.LOOP, PlaybackMode.fromStorage("bogus"))
+    }
+
+    @Test
+    fun loopAndSequentialNextPosition() {
+        assertNull(PlaybackModeLogic.nextPosition(PlaybackMode.LOOP, 0, 10))
+        assertEquals(1, PlaybackModeLogic.nextPosition(PlaybackMode.SEQUENTIAL, 0, 10))
+        assertNull(PlaybackModeLogic.nextPosition(PlaybackMode.SEQUENTIAL, 9, 10))
+        assertNull(PlaybackModeLogic.nextPosition(PlaybackMode.RANDOM, 0, 1))
+        assertNull(PlaybackModeLogic.nextPosition(PlaybackMode.RANDOM, 0, 0))
+    }
+
+    @Test
+    fun randomNeverRepeatsCurrent() {
+        val random = Random(42)
+        repeat(200) {
+            val target = PlaybackModeLogic.nextPosition(PlaybackMode.RANDOM, 3, 10, random)
+            assertTrue(target != null && target in 0 until 10 && target != 3)
+        }
+        // 只有两条时必然跳到另一条
+        assertEquals(1, PlaybackModeLogic.nextPosition(PlaybackMode.RANDOM, 0, 2, Random(1)))
+        assertEquals(0, PlaybackModeLogic.nextPosition(PlaybackMode.RANDOM, 1, 2, Random(1)))
+    }
+
+    @Test
+    fun detailFormatting() {
+        assertEquals("未知", DetailFormat.fileSize(0))
+        assertEquals("512 B", DetailFormat.fileSize(512))
+        assertEquals("1.5 MB", DetailFormat.fileSize(1536 * 1024))
+        assertEquals("未知", DetailFormat.duration(0))
+        assertEquals("1:05", DetailFormat.duration(65_000))
+        assertEquals("1:02:03", DetailFormat.duration(3_723_000))
+        assertEquals("2026-12-01 20:30", DetailFormat.dateTime("2026-12-01T20:30:00"))
+        assertEquals("未知", DetailFormat.dateTime(""))
+    }
+}

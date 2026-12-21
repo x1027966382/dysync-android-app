@@ -20,6 +20,24 @@
         app:show_buffering="when_playing"
         app:use_controller="false" />
 
+    <!-- 长按加速提示 -->
+    <TextView
+        android:id="@+id/boostIndicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="96dp"
+        android:background="@drawable/bg_pill"
+        android:paddingStart="14dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="6dp"
+        android:text="2.0x 快进中"
+        android:textColor="@android:color/white"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <ImageView
         android:id="@+id/centerPlayIcon"
         android:layout_width="72dp"
@@ -57,6 +75,28 @@
             android:contentDescription="下载"
             android:padding="10dp"
             android:src="@drawable/ic_download" />
+
+        <ImageView
+            android:id="@+id/detailButton"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_circle"
+            android:contentDescription="视频详情"
+            android:padding="10dp"
+            android:src="@drawable/ic_info" />
+
+        <TextView
+            android:id="@+id/modeButton"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_circle"
+            android:contentDescription="播放模式"
+            android:gravity="center"
+            android:text="循环"
+            android:textColor="@android:color/white"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/speedButton"

@@ -1,0 +1,125 @@
+package com.example.dysync
+
+import kotlin.random.Random
+
+/**
+ * 播放速度状态：用户选定的倍速是唯一数据源，
+ * 长按只是按住期间的临时加速，松手必须恢复到选定倍速。
+ * 纯逻辑，不依赖 Android，方便单元测试。
+ */
+class SpeedState(
+    val speeds: List<Float> = listOf(1.0f, 1.25f, 1.5f, 2.0f)
+) {
+    var selectedIndex: Int = 0
+        private set
+
+    var boosting: Boolean = false
+        private set
+
+    val selectedSpeed: Float get() = speeds[selectedIndex]
+
+    /** 实际应用到播放器的速度：长按加速时至少 2.0x，否则为选定倍速。 */
+    val effectiveSpeed: Float
+        get() = if (boosting) maxOf(BOOST_SPEED, selectedSpeed) else selectedSpeed
+
+    /** 循环切换选定倍速，返回新的选定倍速。加速中切换也不影响松手后的恢复值。 */
+    fun cycle(): Float {
+        selectedIndex = (selectedIndex + 1) % speeds.size
+        return selectedSpeed
+    }
+
+    /** 开始长按加速；状态发生变化时返回 true。 */
+    fun startBoost(): Boolean {
+        if (boosting) return false
+        boosting = true
+        return true
+    }
+
+    /** 结束长按加速（松手/取消/切页/暂停都应调用）；状态发生变化时返回 true。 */
+    fun endBoost(): Boolean {
+        if (!boosting) return false
+        boosting = false
+        return true
+    }
+
+    fun label(): String = "${selectedSpeed}x"
+
+    companion object {
+        const val BOOST_SPEED = 2.0f
+    }
+}
+
+/** 播放模式：单曲循环 / 随机播放 / 顺序播放。 */
+enum class PlaybackMode(val storageValue: String, val label: String) {
+    LOOP("loop", "循环"),
+    RANDOM("random", "随机"),
+    SEQUENTIAL("sequential", "顺序");
+
+    fun next(): PlaybackMode = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromStorage(value: String?): PlaybackMode =
+            entries.firstOrNull { it.storageValue == value } ?: LOOP
+    }
+}
+
+object PlaybackModeLogic {
+
+    /**
+     * 当前视频播放结束时应跳到的位置；返回 null 表示不跳转
+     * （单曲循环由播放器 repeat 处理，顺序播放到末尾停住）。
+     * 随机模式保证不与当前条目重复（列表多于 1 条时）。
+     */
+    fun nextPosition(
+        mode: PlaybackMode,
+        current: Int,
+        size: Int,
+        random: Random = Random.Default
+    ): Int? {
+        if (size <= 0 || current !in 0 until size) return null
+        return when (mode) {
+            PlaybackMode.LOOP -> null
+            PlaybackMode.SEQUENTIAL -> if (current + 1 < size) current + 1 else null
+            PlaybackMode.RANDOM -> {
+                if (size == 1) null
+                else {
+                    var target = random.nextInt(size - 1)
+                    if (target >= current) target++
+                    target
+                }
+            }
+        }
+    }
+}
+
+/** 详情页用的格式化工具（纯逻辑，可测）。 */
+object DetailFormat {
+
+    fun fileSize(bytes: Long): String = when {
+        bytes <= 0 -> "未知"
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
+        bytes < 1024L * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
+        else -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
+    }
+
+    /** 毫秒时长 -> m:ss 或 h:mm:ss；未知（<=0）返回“未知”。 */
+    fun duration(ms: Long): String {
+        if (ms <= 0) return "未知"
+        val totalSec = ms / 1000
+        val h = totalSec / 3600
+        val m = (totalSec % 3600) / 60
+        val s = totalSec % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    }
+
+    /** 服务端时间 "2026-12-01T20:30:00" -> "2026-12-01 20:30"；空返回“未知”。 */
+    fun dateTime(raw: String): String {
+        val text = raw.trim()
+        if (text.isBlank()) return "未知"
+        val normalized = text.replace('T', ' ')
+        // 去掉秒和小数部分，只保留到分钟
+        val minutePart = normalized.substringBeforeLast(':', normalized)
+        return if (minutePart.length >= 16) minutePart.substring(0, 16) else normalized
+    }
+}

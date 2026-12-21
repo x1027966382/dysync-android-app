@@ -1,6 +1,7 @@
 package com.example.dysync
 
 import android.view.GestureDetector
+import android.view.ViewConfiguration
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -21,6 +22,8 @@ interface FeedActions {
     fun onMuteClick()
     fun onSeek(fraction: Float)
     fun onLongPressSpeed(start: Boolean)
+    fun onDetailClick(item: FeedItem)
+    fun onModeClick()
 }
 
 class FeedAdapter(
@@ -29,6 +32,10 @@ class FeedAdapter(
 ) : RecyclerView.Adapter<FeedAdapter.FeedViewHolder>() {
 
     private val items = mutableListOf<FeedItem>()
+
+    /** 当前选定倍速/播放模式标签，bind 时写到每个条目，避免回收后显示旧状态。 */
+    var speedLabel: String = "1.0x"
+    var modeLabel: String = "循环"
 
     fun setItems(newItems: List<FeedItem>) {
         items.clear()
@@ -62,8 +69,14 @@ class FeedAdapter(
     }
 
     override fun onViewRecycled(holder: FeedViewHolder) {
+        actions.onLongPressSpeed(false)
         holder.unbind()
         super.onViewRecycled(holder)
+    }
+
+    override fun onViewDetachedFromWindow(holder: FeedViewHolder) {
+        actions.onLongPressSpeed(false)
+        super.onViewDetachedFromWindow(holder)
     }
 
     override fun getItemCount(): Int = items.size
@@ -79,12 +92,23 @@ class FeedAdapter(
         val timeText: TextView = view.findViewById(R.id.timeText)
         val progressBar: SeekBar = view.findViewById(R.id.progressBar)
         val speedButton: TextView = view.findViewById(R.id.speedButton)
+        val modeButton: TextView = view.findViewById(R.id.modeButton)
+        val boostIndicator: TextView = view.findViewById(R.id.boostIndicator)
         val muteButton: ImageView = view.findViewById(R.id.muteButton)
         private var boundItem: FeedItem? = null
 
         init {
-            // 单击暂停/播放，长按 2 倍速（松手恢复）
+            // 单击暂停/播放，长按 2 倍速（松手恢复）。
+            // 触摸监听必须消费事件（返回 true）：否则本 View 不是触摸目标，
+            // 后续 ACTION_UP/CANCEL 不会送达，长按加速就永远恢复不了（2.0.1 的 bug）。
+            // 上下滑由 ViewPager2/RecyclerView 在移动超阈值时拦截，届时本 View 收到
+            // ACTION_CANCEL，同样走恢复逻辑，所以消费事件不影响翻页。
+            val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop
+            var downX = 0f
+            var downY = 0f
             val detector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                     actions.onTogglePlay()
                     return true
@@ -94,19 +118,36 @@ class FeedAdapter(
                     actions.onLongPressSpeed(true)
                 }
             })
-            view.setOnTouchListener { v, event ->
-                if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
-                    actions.onLongPressSpeed(false)
+            view.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        // 按住后明显移动（开始滑动）就结束加速
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (dx * dx + dy * dy > touchSlop * touchSlop * 4) {
+                            actions.onLongPressSpeed(false)
+                        }
+                    }
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL,
+                    MotionEvent.ACTION_POINTER_UP -> actions.onLongPressSpeed(false)
                 }
                 detector.onTouchEvent(event)
-                // 返回 false 让 ViewPager2 继续处理上下滑
-                false
+                true
             }
             avatarImage.setOnClickListener { boundItem?.let { actions.onAuthorClick(it) } }
             authorText.setOnClickListener { boundItem?.let { actions.onAuthorClick(it) } }
             view.findViewById<View>(R.id.downloadButton).setOnClickListener {
                 boundItem?.let { actions.onDownload(it) }
             }
+            view.findViewById<View>(R.id.detailButton).setOnClickListener {
+                boundItem?.let { actions.onDetailClick(it) }
+            }
+            modeButton.setOnClickListener { actions.onModeClick() }
             speedButton.setOnClickListener { actions.onSpeedClick() }
             muteButton.setOnClickListener { actions.onMuteClick() }
             progressBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -126,6 +167,9 @@ class FeedAdapter(
             typeBadge.visibility = if (item.typeName.isBlank()) View.GONE else View.VISIBLE
             timeText.text = ""
             progressBar.progress = 0
+            speedButton.text = speedLabel
+            modeButton.text = modeLabel
+            boostIndicator.visibility = View.GONE
             centerPlayIcon.visibility = View.GONE
             coverImage.visibility = View.VISIBLE
             // 旧版服务端没有 cover/avatar 接口，用实体里的远程 URL
