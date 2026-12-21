@@ -33,6 +33,7 @@ android {
     signingConfigs {
         create("ciRelease") {
             storeFile = ciKeystoreFile
+            storeType = "JKS"
             storePassword = System.getenv("CI_KEYSTORE_PASSWORD") ?: ""
             keyAlias = System.getenv("CI_KEY_ALIAS") ?: "dysync"
             keyPassword = System.getenv("CI_KEY_PASSWORD") ?: ""
