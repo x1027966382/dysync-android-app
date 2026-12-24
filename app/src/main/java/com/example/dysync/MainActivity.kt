@@ -128,6 +128,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private var players = mutableListOf<ExoPlayer>()
     private var currentPlayerIndex = 0
     private val playerItemIds = mutableMapOf<ExoPlayer, String>()
+    private var errorRetryId: String? = null
     private var currentPosition = -1
     private var userPaused = false
     private val speedState = SpeedState()
@@ -870,7 +871,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
             // 每个播放器必须用独立的 LoadControl：共享同一实例但播放线程不同会抛
             // "Players that share the same LoadControl must share the same playback thread"
             val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 60_000, 1_500, 3_000)
+                .setBufferDurationsMs(8_000, 25_000, 1_000, 2_500)
                 .build()
             ExoPlayer.Builder(this)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
@@ -928,7 +929,15 @@ class MainActivity : AppCompatActivity(), FeedActions {
                     "(${error.errorCode}) ${error.message}",
                 error
             )
-            if (player == currentPlayer) {
+            if (player == currentPlayer && errorRetryId != playerItemIds[player]) {
+                errorRetryId = playerItemIds[player]
+                AppLogger.w("Player", "自动重试一次 id=$errorRetryId")
+                pager.postDelayed({
+                    if (player == currentPlayer &&
+                        player.playbackState == Player.STATE_IDLE
+                    ) { player.prepare(); player.play() }
+                }, 800)
+            } else if (player == currentPlayer) {
                 Toast.makeText(
                     this@MainActivity,
                     "播放失败：${error.errorCodeName}，下滑换一条试试",
@@ -968,7 +977,11 @@ class MainActivity : AppCompatActivity(), FeedActions {
             preloadPlayer.playbackState != Player.STATE_IDLE
         ) {
             currentPlayer.pause()
+            currentHolder()?.playerView?.player = null
             currentPlayerIndex = 1 - currentPlayerIndex
+            if (currentPlayer.playbackState == Player.STATE_ENDED ||
+                currentPlayer.currentPosition > 500
+            ) currentPlayer.seekTo(0)
         } else {
             currentPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(item)))
             playerItemIds[currentPlayer] = item.id
@@ -979,7 +992,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
         currentPlayer.playWhenReady = true
         currentPlayer.play()
 
-        preloadNext()
+        // 当前条先播稳再预载，避免双路抢带宽/解码器导致卡屏
+        val pos = currentPosition
+        pager.postDelayed({ if (pos == currentPosition) preloadNext() }, 1_500)
     }
 
     /**
