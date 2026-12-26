@@ -1,18 +1,19 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
     namespace = "com.example.dysync"
-    compileSdk = 35
+    compileSdk = 37
+    compileSdkMinor = 0
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.example.dysync"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 16
-        versionName = "2.7.2"
+        targetSdk = 37
+        versionCode = 18
+        versionName = "2.7.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -55,13 +56,11 @@ android {
         }
     }
 
+    // 构建 JDK 已升 25（CI setup-java），但字节码目标保持 17：
+    // Android 运行时不支持 Java 25 字节码，升这里会装不上/闪退。
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
-
-    kotlinOptions {
-        jvmTarget = "1.8"
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     buildFeatures {
@@ -82,9 +81,9 @@ dependencies {
     implementation("androidx.webkit:webkit:1.11.0")
 
     // 原生播放器：Media3 ExoPlayer + ViewPager2 竖屏信息流
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
-    implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-ui:1.11.2")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.2")
     implementation("androidx.viewpager2:viewpager2:1.1.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

@@ -2,10 +2,11 @@
 
 ## 环境要求
 
-- JDK 21
-- Gradle 8.7
-- Android SDK API 35
-- Android Build Tools 35.0.0
+- JDK 25（构建工具；Gradle 9.3.1 支持在 JDK 25 上运行，AGP 9.1.1 最低要求 JDK 17）
+- Gradle 9.3.1（仓库含 `gradlew`）
+- Android SDK API 37
+- Android Build Tools 37.0.0
+- 字节码目标保持 Java 17：Android 运行时不支持 Java 25 字节码，不要随构建 JDK 一起升
 
 ## 本地构建
 
@@ -32,13 +33,14 @@ gradle assembleRelease
 ### 关键步骤
 
 1. **Checkout** — 拉取代码
-2. **Set up JDK 21** — 安装 Temurin JDK
+2. **Set up JDK 25** — 安装 Temurin JDK 25
 3. **Accept Android SDK Licenses** — 接受 SDK 许可证
-4. **Install Android SDK Platform & Build Tools** — 安装 API 34 和构建工具
-5. **Install Gradle** — 下载 Gradle 8.7
+4. **Install Android SDK Platform & Build Tools** — 安装 API 37 和构建工具 37.0.0
+5. **Install Gradle** — 下载 Gradle 9.3.1
 6. **Prepare Signing Keystore** — 优先解码 Secrets 里的固定密钥，未配置则生成临时密钥（新 APK 无法覆盖升级）
-7. **Build Release APK** — 执行 `gradle assembleRelease`
-8. **Upload APK as Artifact** — 上传 APK 为 Actions Artifact
+7. **Run Unit Tests** — 执行 `gradle testDebugUnitTest`，失败不发版
+8. **Build Release APK** — 执行 `gradle assembleRelease`
+9. **Upload APK as Artifact** — 上传 APK 为 Actions Artifact
 
 ## 已知问题与修复
 
@@ -100,40 +102,32 @@ done
 ### build.gradle.kts (app 模块)
 
 ```kotlin
+// 根 build.gradle.kts
+plugins {
+    id("com.android.application") version "9.1.1" apply false
+}
+
+// app/build.gradle.kts（AGP 9 内置 Kotlin，不再单独 apply kotlin-android）
 plugins {
     id("com.android.application")
-    id("kotlin-android")
 }
 
 android {
     namespace = "com.example.dysync"
-    compileSdk = 35
+    compileSdk = 37
+    compileSdkMinor = 0
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.example.dysync"
         minSdk = 24
-        targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-        }
+        targetSdk = 37
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
-    }
-
-    kotlinOptions {
-        jvmTarget = "1.8"
+        // 构建 JDK 25，字节码目标保持 17（Android 不支持 Java 25 字节码）
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 }
 ```

@@ -51,15 +51,21 @@ object SessionStore {
             .putString(KEY_TARGET_URL, ProxyUtils.normalizeTargetUrl(url)).apply()
     }
 
-    fun token(context: Context): String? =
-        PreferenceManager.getDefaultSharedPreferences(context).getString(KEY_TOKEN, null)
+    fun token(context: Context): String? {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        val stored = prefs.getString(KEY_TOKEN, null) ?: return null
+        if (SecureToken.isEncrypted(stored)) return SecureToken.decrypt(stored)
+        // 旧版明文 token：读到即加密迁移，明文不再落盘（迁移失败也不影响本次使用）
+        runCatching { prefs.edit().putString(KEY_TOKEN, SecureToken.encrypt(stored)).apply() }
+        return stored
+    }
 
     fun userName(context: Context): String? =
         PreferenceManager.getDefaultSharedPreferences(context).getString(KEY_USER, null)
 
     fun saveSession(context: Context, token: String, userName: String) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
-            .putString(KEY_TOKEN, token).putString(KEY_USER, userName).apply()
+            .putString(KEY_TOKEN, SecureToken.encrypt(token)).putString(KEY_USER, userName).apply()
     }
 
     fun clearSession(context: Context) {
