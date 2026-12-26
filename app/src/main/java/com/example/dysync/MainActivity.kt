@@ -888,7 +888,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     private fun playerListener(player: ExoPlayer) = object : Player.Listener {
         override fun onRenderedFirstFrame() {
-            if (player == currentPlayer) currentHolder()?.hideCover()
+            // 只认真正挂着这个播放器的当前页，避免帧渲染到旧 Surface 时误揭封面露黑屏
+            if (player == currentPlayer) {
+                currentHolder()?.takeIf { it.playerView.player === player }?.hideCover()
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -954,6 +957,24 @@ class MainActivity : AppCompatActivity(), FeedActions {
             as? FeedAdapter.FeedViewHolder
     }
 
+    /**
+     * 把播放器从所有页面上摘下（except 除外）。
+     * 不变量：一个播放器最多挂一个 PlayerView，且只有当前播放器挂当前页；
+     * 预载播放器不挂任何页。旧实现切页不摘旧页、预载复用上一页的播放器时
+     * 还挂在上一页 Surface 上，同一播放器被两个 PlayerView 争抢，旧页回收/
+     * Surface 销毁后当前页只剩声音、画面卡住或黑屏（返回上一条/上两条复现）。
+     */
+    private fun detachPlayer(player: ExoPlayer, except: FeedAdapter.FeedViewHolder? = null) {
+        val recycler = pager.getChildAt(0) as? RecyclerView ?: return
+        for (i in 0 until recycler.childCount) {
+            val holder = recycler.getChildViewHolder(recycler.getChildAt(i))
+                as? FeedAdapter.FeedViewHolder ?: continue
+            if (holder !== except && holder.playerView.player === player) {
+                holder.playerView.player = null
+            }
+        }
+    }
+
     private fun playAt(position: Int) {
         endBoost()
         val item = adapter.itemAt(position) ?: return
@@ -972,12 +993,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 "mode=${playbackMode.label} speed=${speedState.effectiveSpeed}"
         )
 
+        // 切页先把两个播放器从所有旧页摘下，再挂到目标页（见 detachPlayer 不变量）。
+        // 注意不能用 currentHolder() 摘旧页：currentPosition 已更新，它指向的是目标页。
+        players.forEach { detachPlayer(it) }
         // 预加载的正好是这一条就直接切换，避免重新缓冲
         if (playerItemIds[preloadPlayer] == item.id &&
             preloadPlayer.playbackState != Player.STATE_IDLE
         ) {
             currentPlayer.pause()
-            currentHolder()?.playerView?.player = null
             currentPlayerIndex = 1 - currentPlayerIndex
             if (currentPlayer.playbackState == Player.STATE_ENDED ||
                 currentPlayer.currentPosition > 500
@@ -1025,6 +1048,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
         if (playerItemIds[preloadPlayer] != next.id ||
             preloadPlayer.playbackState == Player.STATE_IDLE
         ) {
+            // 预载播放器可能还挂在它上一条的页面上，先摘下再装新条目，
+            // 否则预载帧会渲染到上一页、回滑时与当前页争抢 Surface
+            detachPlayer(preloadPlayer)
             preloadPlayer.pause()
             preloadPlayer.setMediaItem(MediaItem.fromUri(api.playUrl(next)))
             playerItemIds[preloadPlayer] = next.id
@@ -1045,6 +1071,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
             if (position != currentPosition) return@post
             val holder = currentHolder() ?: return@post
             if (holder.playerView.player !== currentPlayer) {
+                // 换 Surface 挂载：先盖封面，首帧渲染到本页后再揭（onRenderedFirstFrame）
+                holder.showCover()
+                detachPlayer(currentPlayer, except = holder)
                 holder.playerView.player = currentPlayer
             }
             holder.speedButton.text = speedState.label()

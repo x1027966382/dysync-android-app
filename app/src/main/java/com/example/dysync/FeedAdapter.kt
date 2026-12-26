@@ -198,5 +198,9 @@ class FeedAdapter(
         fun hideCover() {
             coverImage.visibility = View.GONE
         }
+
+        fun showCover() {
+            coverImage.visibility = View.VISIBLE
+        }
     }
 }

@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import android.widget.Toast
+import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -213,11 +215,31 @@ object DebugLogExport {
     }
 
     fun share(context: Context) {
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "DysyncApp 调试日志")
-            putExtra(Intent.EXTRA_TEXT, fullReport(context))
+        // 日志全文可达数百 KB，直接塞 EXTRA_TEXT 会超 Binder 事务上限抛
+        // TransactionTooLargeException，点分享直接崩回桌面。改为写缓存文件、
+        // 经 FileProvider 以附件分享（与复制功能区分，文本只带一句说明）。
+        runCatching {
+            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val file = File(dir, "dysync-log-$stamp.txt")
+            file.writeText(fullReport(context))
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "DysyncApp 调试日志")
+                putExtra(Intent.EXTRA_TEXT, "DysyncApp 调试日志见附件")
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "分享调试日志"))
+        }.onFailure { e ->
+            AppLogger.e("DebugLog", "分享日志失败: ${e.message}", e)
+            Toast.makeText(
+                context, "分享失败：${e.message ?: "未知错误"}，可改用复制日志",
+                Toast.LENGTH_LONG
+            ).show()
         }
-        context.startActivity(Intent.createChooser(intent, "分享调试日志"))
     }
 }

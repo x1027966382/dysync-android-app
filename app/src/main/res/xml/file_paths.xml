@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 分享调试日志的缓存文件目录，见 DebugLogExport.share -->
+    <cache-path name="shared_logs" path="shared/" />
+</paths>
