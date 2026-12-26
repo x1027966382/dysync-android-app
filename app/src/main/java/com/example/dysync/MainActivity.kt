@@ -78,9 +78,9 @@ class MainActivity : AppCompatActivity(), FeedActions {
             )
         }
 
-    private lateinit var api: ApiClient
+    internal lateinit var api: ApiClient
     private lateinit var pager: ViewPager2
-    private lateinit var adapter: FeedAdapter
+    internal lateinit var adapter: FeedAdapter
     private lateinit var tabs: TabLayout
     private lateinit var categoryChipsScroll: HorizontalScrollView
     private lateinit var categoryChipsRow: LinearLayout
@@ -125,17 +125,21 @@ class MainActivity : AppCompatActivity(), FeedActions {
     private var suppressTabListener = false
 
     // 播放器：两个实例轮换，当前播放 + 下一条预加载
-    private var players = mutableListOf<ExoPlayer>()
-    private var currentPlayerIndex = 0
+    internal var players = mutableListOf<ExoPlayer>()
+    /** 播放状态集中持有（当前页/双播放器轮换/预载/暂停），见 FeedPlaybackState。 */
+    internal val playbackState = FeedPlaybackState()
+    private var currentPlayerIndex: Int
+        get() = playbackState.currentPlayerIndex
+        set(value) { if (value != playbackState.currentPlayerIndex) playbackState.swapToPreload() }
     private val playerItemIds = mutableMapOf<ExoPlayer, String>()
-    private var errorRetryId: String? = null
-    private var currentPosition = -1
-    private var userPaused = false
+    private var errorRetryId: String? by playbackState::errorRetryId
+    internal var currentPosition: Int by playbackState::currentPosition
+    private var userPaused: Boolean by playbackState::userPaused
     private val speedState = SpeedState()
     private var muted = false
     private var playbackMode = PlaybackMode.LOOP
     /** 随机模式下预先选好并预加载的下一条位置；-1 表示未选。 */
-    private var nextRandomPosition = -1
+    private var nextRandomPosition: Int by playbackState::nextRandomPosition
     /** downloadId -> 视频 id，用于记录下载完成/失败。 */
     private val pendingDownloads = mutableMapOf<Long, String>()
     private val downloadReceiver = object : BroadcastReceiver() {
@@ -172,7 +176,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         }
     }
 
-    private val currentPlayer: ExoPlayer get() = players[currentPlayerIndex]
+    internal val currentPlayer: ExoPlayer get() = players[currentPlayerIndex]
     private val preloadPlayer: ExoPlayer get() = players[1 - currentPlayerIndex]
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -729,7 +733,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     /** 详情页点风格：切到该风格流（保留当前页签，清博主/搜索/收藏夹筛选）。 */
-    private fun applyCategoryFromDetail(name: String) {
+    internal fun applyCategoryFromDetail(name: String) {
         if (name.isBlank()) return
         pushSnapshot("详情风格")
         currentCategory = name
@@ -1017,7 +1021,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
         // 当前条先播稳再预载，避免双路抢带宽/解码器导致卡屏
         val pos = currentPosition
-        pager.postDelayed({ if (pos == currentPosition) preloadNext() }, 1_500)
+        val policy = preloadPolicy()
+        if (policy.shouldPreload(playbackMode)) {
+            pager.postDelayed({ if (pos == currentPosition) preloadNext() }, policy.delayMs)
+        }
     }
 
     /**
@@ -1025,9 +1032,18 @@ class MainActivity : AppCompatActivity(), FeedActions {
      * 顺序模式预加载下一条，循环模式不需要预加载。
      * 切换模式时也调用，让新模式立刻生效而不是等播完才现选。
      */
+    private fun preloadPolicy(): PreloadPolicy {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        return PreloadPolicy.fromPrefs(
+            prefs.getBoolean(PreloadPolicy.PREF_ENABLED, true),
+            prefs.getLong(PreloadPolicy.PREF_DELAY_MS, PreloadPolicy.DEFAULT_DELAY_MS)
+        )
+    }
+
     private fun preloadNext() {
         val position = currentPosition
         if (position < 0 || players.isEmpty()) return
+        if (!preloadPolicy().shouldPreload(playbackMode)) return
         val preloadPosition = when (playbackMode) {
             PlaybackMode.RANDOM -> {
                 if (nextRandomPosition == position ||
@@ -1175,26 +1191,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     override fun onAuthorClick(item: FeedItem) = showAuthorSheet(item, underDialog = null)
 
-    /**
-     * 弹博主视频列表。underDialog 非空时（从详情页进来）详情不关、压在弹层下面，
-     * 返回/关闭弹层先回详情；点选播放时才把详情一起关掉。
-     */
-    private fun showAuthorSheet(item: FeedItem, underDialog: BottomSheetDialog?) {
-        if (item.authorId.isBlank()) {
-            Toast.makeText(this, "这位博主没有可用的 ID", Toast.LENGTH_SHORT).show()
-            return
-        }
-        AuthorVideosSheet(
-            this, api, item.authorId, item.author,
-            item.avatarUrl.ifBlank { api.avatarUrl(item.id) }
-        ) { items, index, authorTotal, authorNextPage ->
-            underDialog?.dismiss()
-            playAuthorSelection(item, items, index, authorTotal, authorNextPage)
-        }.show()
-    }
-
     /** 博主列表点选后：信息流切到该博主，定位到点选条目播放，之后可继续上下滑/分页。 */
-    private fun playAuthorSelection(
+    internal fun playAuthorSelection(
         authorItem: FeedItem,
         items: List<FeedItem>,
         index: Int,
@@ -1284,128 +1282,6 @@ class MainActivity : AppCompatActivity(), FeedActions {
 
     override fun onDetailClick(item: FeedItem) {
         showVideoDetail(item)
-    }
-
-    private fun showVideoDetail(item: FeedItem) {
-        val dialog = BottomSheetDialog(this)
-        val view = layoutInflater.inflate(R.layout.dialog_video_detail, null)
-        dialog.setContentView(view)
-        view.findViewById<TextView>(R.id.detailTitle).text =
-            item.title.ifBlank { "（无标题）" }
-        val playerDurationMs =
-            if (adapter.itemAt(currentPosition)?.id == item.id && players.isNotEmpty()) {
-                currentPlayer.duration
-            } else {
-                0L
-            }
-        val container = view.findViewById<LinearLayout>(R.id.detailRows)
-        var detailItem = item
-        fillDetailRows(container, item, playerDurationMs) { category ->
-            dialog.dismiss()
-            applyCategoryFromDetail(category)
-        }
-        // bridge 模式再拉一次详情接口补全字段（标签/收藏夹/宽高/时长）
-        if (api.isBridge) {
-            api.videoDetail(item.id) { result ->
-                runOnUiThread {
-                    result.onSuccess { detail ->
-                        detailItem = detail
-                        if (dialog.isShowing) {
-                            view.findViewById<TextView>(R.id.detailTitle).text =
-                                detail.title.ifBlank { "（无标题）" }
-                            fillDetailRows(container, detail, playerDurationMs) { category ->
-                                dialog.dismiss()
-                                applyCategoryFromDetail(category)
-                            }
-                        }
-                    }.onFailure { e ->
-                        AppLogger.w("Feed", "视频详情接口失败 id=${item.id}: ${e.message}")
-                    }
-                }
-            }
-        }
-        view.findViewById<View>(R.id.detailCopyTitle).setOnClickListener {
-            copyToClipboard("视频标题", detailItem.title)
-        }
-        view.findViewById<View>(R.id.detailCopyId).setOnClickListener {
-            copyToClipboard("视频ID", detailItem.id)
-        }
-        view.findViewById<View>(R.id.detailDownload).setOnClickListener {
-            dialog.dismiss()
-            onDownload(item)
-        }
-        val authorButton = view.findViewById<View>(R.id.detailAuthor)
-        if (item.authorId.isBlank()) {
-            authorButton.visibility = View.GONE
-        } else {
-            authorButton.setOnClickListener {
-                // 详情不关：博主列表弹层叠在上面，返回先回详情
-                showAuthorSheet(item, underDialog = dialog)
-            }
-        }
-        dialog.show()
-    }
-
-    private fun fillDetailRows(
-        container: LinearLayout,
-        item: FeedItem,
-        playerDurationMs: Long,
-        onCategoryClick: (String) -> Unit = {}
-    ) {
-        container.removeAllViews()
-        val durationMs = if (item.durationMs > 0) item.durationMs else playerDurationMs
-        val resolution = when {
-            item.width > 0 && item.height > 0 -> "${item.width}x${item.height}"
-            else -> item.resolution.ifBlank { "未知" }
-        }
-        val rows = mutableListOf(
-            "博主" to item.author.ifBlank { "未知" },
-            "分类" to item.typeName.ifBlank { "未知" }
-        )
-        if (item.category.isNotBlank()) rows.add("风格" to item.category)
-        if (item.cateName.isNotBlank()) rows.add("收藏夹/合集" to item.cateName)
-        if (item.tags.isNotEmpty()) rows.add("标签" to item.tags.joinToString("、"))
-        rows += listOf(
-            "类型" to if (item.isImagePost) "图文合成视频" else "视频",
-            "发布时间" to DetailFormat.dateTime(item.createTime),
-            "同步时间" to DetailFormat.dateTime(item.syncTime),
-            "分辨率" to resolution,
-            "时长" to DetailFormat.duration(durationMs),
-            "文件大小" to DetailFormat.fileSize(item.fileSize),
-            "视频ID" to item.id
-        )
-        rows.forEach { (label, value) ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 6, 0, 6)
-            }
-            row.addView(TextView(this).apply {
-                text = label
-                setTextColor(0xFF9E9E9E.toInt())
-                textSize = 13f
-                layoutParams = LinearLayout.LayoutParams(96.dp(), LinearLayout.LayoutParams.WRAP_CONTENT)
-            })
-            row.addView(TextView(this).apply {
-                val isCategory = label == "风格"
-                text = if (isCategory) "$value  ›" else value
-                setTextColor(if (isCategory) 0xFFFE2C55.toInt() else 0xFFFFFFFF.toInt())
-                textSize = 13f
-                setTextIsSelectable(!isCategory)
-                if (isCategory) {
-                    setOnClickListener { onCategoryClick(value) }
-                }
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            container.addView(row)
-        }
-    }
-
-    private fun Int.dp(): Int = (this * resources.displayMetrics.density).toInt()
-
-    private fun copyToClipboard(label: String, text: String) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(this, "已复制$label", Toast.LENGTH_SHORT).show()
     }
 
     override fun onMuteClick() {

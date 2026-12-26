@@ -77,6 +77,18 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        android:title="▶️ 播放"
+        app:key="cat_playback">
+
+        <SwitchPreferenceCompat
+            android:key="preload_enabled"
+            android:title="预加载下一条"
+            android:summary="当前条播稳后提前缓冲下一条，滑动更顺；关闭省流量"
+            android:defaultValue="true" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
         android:title="🧹 数据"
         app:key="cat_data">
 
