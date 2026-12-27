@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">抖小云</string>
+    <string-array name="resize_mode_entries">
+        <item>智能填充（推荐）</item>
+        <item>铺满裁切</item>
+        <item>完整显示</item>
+    </string-array>
+    <string-array name="resize_mode_values">
+        <item>smart</item>
+        <item>fill</item>
+        <item>fit</item>
+    </string-array>
 </resources>

@@ -12,6 +12,8 @@ class FeedPlaybackState {
     var userPaused: Boolean = false
     var nextRandomPosition: Int = -1
     var errorRetryId: String? = null
+    /** 已切软解兜底的条目 id；解码器选择器据此把软件解码器排前面。 */
+    var decoderFallbackId: String? = null
 
     val preloadPlayerIndex: Int get() = 1 - currentPlayerIndex
 
@@ -31,6 +33,7 @@ class FeedPlaybackState {
         nextRandomPosition = -1
         userPaused = false
         errorRetryId = null
+        decoderFallbackId = null
     }
 }
 

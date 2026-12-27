@@ -116,6 +116,11 @@ internal fun MainActivity.fillDetailRows(
         "发布时间" to DetailFormat.dateTime(item.createTime),
         "同步时间" to DetailFormat.dateTime(item.syncTime),
         "分辨率" to resolution,
+        "实际解码" to if (diagnosticsItemId == item.id) {
+            currentDiagnostics?.formatLine() ?: "未知"
+        } else {
+            "未播放"
+        },
         "时长" to DetailFormat.duration(durationMs),
         "文件大小" to DetailFormat.fileSize(item.fileSize),
         "视频ID" to item.id

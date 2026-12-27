@@ -2,13 +2,14 @@
 
 面向 Android 的抖小云原生客户端，基于 Kotlin、Media3 ExoPlayer 与 ViewPager2 构建。以竖屏信息流播放同步到 NAS 的抖音视频为核心，登录时自动识别连接模式：推荐连接 **dysync-bridge** 中间层（Rust 服务，统一接口与本地索引），也可直连抖小云服务端（新旧版均兼容）。Web 界面保留为管理页，处理同步配置等低频功能。
 
-当前版本：**2.7.7**（versionCode 21）。
+当前版本：**2.7.9**（versionCode 23）。
 
 ## 功能
 
 - **竖屏信息流**：全屏上下滑切换、自动连播、下一条预加载（设置可关）；循环/随机/顺序播放模式可切换并记住
 - **分类与发现**：全部/喜欢/收藏/关注/合集/短剧页签（带计数），bridge 模式另有收藏夹页签与风格分类 chips；博主列表与博主视频网格；标题/博主搜索
-- **播放控制**：单击暂停、长按 2 倍速、倍速切换、静音、进度拖动；首帧前封面盖住黑屏，播放出错自动重试一次
+- **播放控制**：单击暂停、长按 2 倍速、倍速切换、静音、进度拖动；首帧前封面盖住黑屏，播放出错自动重试一次，解码错误自动切软解兜底
+- **画质**：源文件原画直出不转码；画面填充可调（智能/铺满裁切/完整显示，默认智能）；详情显示实际解码分辨率/码率/编码/解码器，日志同步记录
 - **返回恢复**：导航栈保存信息流位置与播放进度，逐层返回原地恢复
 - **封面兜底**：服务端封面缺失时本地抽帧生成并缓存（LRU 上限，设置页可清）
 - **下载与详情**：一键下载到系统 Download；详情可复制标题/ID、进博主页
@@ -24,7 +25,7 @@
 
 ## 项目结构
 
-单模块 `:app`，网络与持久化手写（OkHttp + org.json），图片加载 Coil。主要文件：`MainActivity`（播放页组装）、`MainActivityDetail`（详情/博主弹层）、`FeedPlaybackState`（播放状态与预载策略）、`FeedAdapter`（信息流）、`ApiClient`（API 与会话）、`SecureToken`（token 加密）、`LoginActivity`、`AuthorsActivity`、`SettingsActivity`、`AppLogger`（脱敏日志）、`ProxyUtils`。
+单模块 `:app`，网络与持久化手写（OkHttp + org.json），图片加载 Coil。主要文件：`MainActivity`（播放页组装）、`MainActivityPlayer`（双播放器控制）、`MainActivityFeed`（信息流加载/分类/搜索）、`MainActivityNav`（返回恢复）、`MainActivityDetail`（详情/博主弹层）、`FeedPlaybackState`（播放状态与预载策略）、`VideoQuality`（画面填充/画质诊断纯逻辑）、`FeedAdapter`（信息流）、`ApiClient`（API 与会话）、`SecureToken`（token 加密）、`LoginActivity`、`AuthorsActivity`、`SettingsActivity`、`AppLogger`（脱敏日志）、`ProxyUtils`。
 
 ## 环境与构建
 
@@ -44,4 +45,3 @@ GitHub Actions 在推送 `main` 时自动构建（文档改动不触发）：先
 
 - 直连旧版服务端时收藏页签只含默认收藏夹、搜索只按标题，bridge 模式无此限制
 - 系统下载不走代理；WebView 的 blob 下载不支持
-- 2.7.5 返回上一条卡屏/上两条黑屏（双播放器 Surface 争抢）与分享日志崩回桌面修复待真机验证；2.7.4 token 加密迁移一并验
