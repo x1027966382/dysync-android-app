@@ -24,7 +24,9 @@ class FeedPlaybackStateTest {
     @Test fun preloadPolicyTargets() {
         val p = PreloadPolicy()
         assertEquals(3, p.targetPosition(PlaybackMode.SEQUENTIAL, 2, 10, -1))
-        assertEquals(-1, p.targetPosition(PlaybackMode.SEQUENTIAL, 9, 10, -1))
+        // 2.7.11 起方向端到头回退另一侧：末条前进预载回退上一条；只有一条则无可预载
+        assertEquals(8, p.targetPosition(PlaybackMode.SEQUENTIAL, 9, 10, -1))
+        assertEquals(-1, p.targetPosition(PlaybackMode.SEQUENTIAL, 0, 1, -1))
         assertEquals(7, p.targetPosition(PlaybackMode.RANDOM, 2, 10, 7))
         assertEquals(-1, p.targetPosition(PlaybackMode.RANDOM, 2, 10, 2))
         assertEquals(-1, p.targetPosition(PlaybackMode.LOOP, 2, 10, 3))

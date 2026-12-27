@@ -524,15 +524,27 @@ object MediaUrls {
      * 同源判断按 scheme/host/port 三元组比较，不能用字符串前缀：
      * http://<base主机:端口>@evil.com/ 前缀相同但实际主机是 evil.com，
      * 前缀判断会把 token 发到第三方。
+     * 只解析 scheme://authority 段：path/query 里有未编码字符（空格、中文等）
+     * 时整串 URI 解析会抛异常，把同源地址误判成异源（头像不加版本参数、
+     * 媒体不带 token）；authority 段仍走 URI 解析，userinfo 绕过照样识破，
+     * authority 本身不合法则解析失败、按异源处理（fail-closed）。
      */
     internal fun sameOrigin(baseUrl: String, url: String): Boolean {
-        fun originOf(u: String): Triple<String, String, Int>? = try {
-            val uri = java.net.URI(u.trim())
-            val scheme = uri.scheme?.lowercase() ?: return null
-            val host = uri.host?.lowercase() ?: return null
-            val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
-            Triple(scheme, host, port)
-        } catch (e: Exception) { null }
+        fun originOf(u: String): Triple<String, String, Int>? {
+            return try {
+                val trimmed = u.trim()
+                val schemeEnd = trimmed.indexOf("://")
+                if (schemeEnd <= 0) return null
+                val authorityStart = schemeEnd + 3
+                val authorityEnd = trimmed.indexOfAny(charArrayOf('/', '?', '#'), authorityStart)
+                    .let { if (it == -1) trimmed.length else it }
+                val uri = java.net.URI(trimmed.substring(0, authorityEnd))
+                val scheme = uri.scheme?.lowercase() ?: return null
+                val host = uri.host?.lowercase() ?: return null
+                val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+                Triple(scheme, host, port)
+            } catch (e: Exception) { null }
+        }
         val a = originOf(baseUrl) ?: return false
         val b = originOf(url) ?: return false
         return a == b

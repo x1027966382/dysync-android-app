@@ -315,6 +315,9 @@ class ApiParserTest {
         // 默认端口等价：https 无端口与 :443 同源
         assertEquals(true, MediaUrls.sameOrigin("https://nas.example.com", "https://nas.example.com:443/x"))
         assertEquals(false, MediaUrls.sameOrigin(base, "http://192.168.5.9:9999/x"))
+        // query 里有未编码字符也不误判异源；userinfo 绕过带脏 query 仍识破
+        assertEquals(true, MediaUrls.sameOrigin(base, "$base/avatar?name=中文 头像"))
+        assertEquals(false, MediaUrls.sameOrigin(base, "http://192.168.5.9:10202@evil.com/avatar?name=中文 头像"))
         // 已有 token 不重复拼；空地址保持空
         assertEquals(
             "$base/api/video/1/play?token=old",
@@ -324,9 +327,9 @@ class ApiParserTest {
         assertEquals("", MediaUrls.resolve(base, "null", "abc", bridge = true))
         // 头像版本参数：绕开 bridge 旧版坏缓存；只动本服务器 /avatar 地址
         assertEquals(
-            "http://192.168.5.9:10202/api/video/1/avatar?token=<redacted>&v=2",
+            "http://192.168.5.9:10202/api/video/1/avatar?token=abc.def&v=2",
             MediaUrls.withAvatarVersion(
-                "http://192.168.5.9:10202/api/video/1/avatar?token=<redacted>", base
+                "http://192.168.5.9:10202/api/video/1/avatar?token=abc.def", base
             )
         )
         assertEquals(
@@ -334,9 +337,9 @@ class ApiParserTest {
             MediaUrls.withAvatarVersion("https://cdn.example.com/avatar.jpg", base)
         )
         assertEquals(
-            "http://192.168.5.9:10202/api/video/1/cover?token=<redacted>",
+            "http://192.168.5.9:10202/api/video/1/cover?token=abc.def",
             MediaUrls.withAvatarVersion(
-                "http://192.168.5.9:10202/api/video/1/cover?token=<redacted>", base
+                "http://192.168.5.9:10202/api/video/1/cover?token=abc.def", base
             )
         )
     }
