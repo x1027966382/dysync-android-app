@@ -204,7 +204,7 @@ internal fun MainActivity.loadCategories() {
 
 /** 重建 chips：全部 + 各风格（带数量），选中态高亮。无数据时整行隐藏。 */
 internal fun MainActivity.refreshCategoryChips() {
-    if (!::categoryChipsRow.isInitialized) return
+    if (!categoryChipsRowInitialized) return
     if (styleCategories.isEmpty()) {
         categoryChipsScroll.visibility = View.GONE
         return

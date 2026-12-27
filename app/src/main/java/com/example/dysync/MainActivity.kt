@@ -74,6 +74,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
     internal lateinit var stateMessage: TextView
     internal lateinit var stateRetry: Button
 
+    /** 扩展文件不能直接查 lateinit 的 isInitialized（backing field 不可见），经此暴露。 */
+    internal val categoryChipsRowInitialized: Boolean
+        get() = ::categoryChipsRow.isInitialized
+
     // 当前筛选条件
     internal var currentType: String? = null
     /** bridge 单个收藏夹/合集/短剧筛选（长按收藏夹页签选择），null 表示该分类全部。 */
