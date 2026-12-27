@@ -303,6 +303,18 @@ class ApiParserTest {
             "https://cdn.example.com/cover.jpg",
             MediaUrls.resolve(base, "https://cdn.example.com/cover.jpg", "abc", bridge = true)
         )
+        // userinfo 绕过：前缀相同但实际主机是 evil.com，绝不能带 token
+        assertEquals(
+            "http://192.168.5.9:10202@evil.com/play",
+            MediaUrls.resolve(base, "http://192.168.5.9:10202@evil.com/play", "abc", bridge = true)
+        )
+        assertEquals(
+            "http://192.168.5.9:10202@evil.com/avatar",
+            MediaUrls.withAvatarVersion("http://192.168.5.9:10202@evil.com/avatar", base)
+        )
+        // 默认端口等价：https 无端口与 :443 同源
+        assertEquals(true, MediaUrls.sameOrigin("https://nas.example.com", "https://nas.example.com:443/x"))
+        assertEquals(false, MediaUrls.sameOrigin(base, "http://192.168.5.9:9999/x"))
         // 已有 token 不重复拼；空地址保持空
         assertEquals(
             "$base/api/video/1/play?token=old",

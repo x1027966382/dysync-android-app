@@ -145,6 +145,18 @@ object PlaybackModeLogic {
     }
 }
 
+/** 进程恢复待恢复进度的清理决策（纯逻辑，可测）。 */
+object PendingRestoreLogic {
+
+    /**
+     * 定位目标失败（条目已删/翻页未找到/加载失败）时，是否清掉待恢复进度。
+     * 只清与失败目标同一 id 的待恢复：不清的话之后手动滑到该条会被意外 seek
+     * 到旧进度；误清别的 id 则会丢掉本可恢复的进度。
+     */
+    fun shouldClearOnLocateFailure(pendingRestoreId: String?, failedTargetId: String?): Boolean =
+        pendingRestoreId != null && pendingRestoreId == failedTargetId
+}
+
 /** 详情页用的格式化工具（纯逻辑，可测）。 */
 object DetailFormat {
 

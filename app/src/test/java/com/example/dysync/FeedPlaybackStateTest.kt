@@ -31,6 +31,18 @@ class FeedPlaybackStateTest {
         assertFalse(PreloadPolicy(enabled = false).shouldPreload(PlaybackMode.SEQUENTIAL))
         assertTrue(p.shouldPreload(PlaybackMode.RANDOM))
     }
+    @Test fun preloadFollowsSwipeDirection() {
+        val p = PreloadPolicy()
+        // 回看方向预载上一条，前进方向预载下一条，端到头回退另一侧
+        assertEquals(1, p.targetPosition(PlaybackMode.SEQUENTIAL, 2, 10, -1, -1))
+        assertEquals(3, p.targetPosition(PlaybackMode.SEQUENTIAL, 2, 10, -1, 1))
+        assertEquals(1, p.targetPosition(PlaybackMode.SEQUENTIAL, 0, 10, -1, -1))
+        assertEquals(8, p.targetPosition(PlaybackMode.SEQUENTIAL, 9, 10, -1, 1))
+        val s = FeedPlaybackState()
+        s.noteMove(3, 2); assertEquals(-1, s.lastDirection)
+        s.noteMove(2, 5); assertEquals(1, s.lastDirection)
+        s.noteMove(-1, 0); assertEquals(1, s.lastDirection)
+    }
     @Test fun preloadDelayClamped() {
         assertEquals(0L, PreloadPolicy.fromPrefs(true, -5).delayMs)
         assertEquals(10_000L, PreloadPolicy.fromPrefs(true, 99_999).delayMs)

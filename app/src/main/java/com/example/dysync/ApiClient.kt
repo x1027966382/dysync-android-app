@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -501,7 +502,7 @@ object MediaUrls {
         }
         if (!bridge || token.isNullOrBlank()) return absolute
         // 只给本服务器的地址带 token，第三方 CDN 地址不带（也避免泄露）
-        if (!absolute.startsWith(baseUrl.trimEnd('/'))) return absolute
+        if (!sameOrigin(baseUrl, absolute)) return absolute
         if (absolute.contains("token=")) return absolute
         val sep = if (absolute.contains('?')) "&" else "?"
         return absolute + sep + "token=" + encodeQueryValue(token)
@@ -513,10 +514,28 @@ object MediaUrls {
      * 只处理本服务器的 /avatar 地址，第三方 CDN 不动。
      */
     fun withAvatarVersion(url: String, baseUrl: String): String {
-        if (url.isBlank() || !url.startsWith(baseUrl.trimEnd('/'))) return url
+        if (url.isBlank() || !sameOrigin(baseUrl, url)) return url
         if (!url.contains("/avatar") || url.contains("v=")) return url
         val sep = if (url.contains('?')) "&" else "?"
         return url + sep + "v=2"
+    }
+
+    /**
+     * 同源判断按 scheme/host/port 三元组比较，不能用字符串前缀：
+     * http://<base主机:端口>@evil.com/ 前缀相同但实际主机是 evil.com，
+     * 前缀判断会把 token 发到第三方。
+     */
+    internal fun sameOrigin(baseUrl: String, url: String): Boolean {
+        fun originOf(u: String): Triple<String, String, Int>? = try {
+            val uri = java.net.URI(u.trim())
+            val scheme = uri.scheme?.lowercase() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+            Triple(scheme, host, port)
+        } catch (e: Exception) { null }
+        val a = originOf(baseUrl) ?: return false
+        val b = originOf(url) ?: return false
+        return a == b
     }
 
     /** JWT 只含 URL 安全字符，这里仍做保守编码，空格用 %20 而不是 +。 */
@@ -544,26 +563,75 @@ object MediaUrls {
  * 否则直连抖小云（新版 feed + 旧版 paged 降级）。模式按地址持久化，
  * 日常请求直接用记住的模式，不再每次探活。
  */
-class ApiClient(context: Context) {
+class ApiClient private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     val baseUrl: String = SessionStore.baseUrl(appContext)
 
-    /** 当前模式（构造时读持久化值，登录探测后更新）。 */
-    var mode: ServerMode = SessionStore.serverMode(appContext, baseUrl)
+    /** 当前模式（构造时读持久化值，登录探测后更新；后台线程写、主线程读，需 volatile）。 */
+    @Volatile var mode: ServerMode = SessionStore.serverMode(appContext, baseUrl)
         private set
 
     val isBridge: Boolean get() = mode == ServerMode.BRIDGE
 
-    val httpClient: OkHttpClient = buildClient(appContext)
+    /**
+     * 每次取当前共享客户端：设置里改代理后 buildClient 按新配置重建，
+     * API/探活立刻走新代理，不再握构造时的旧客户端。
+     * 播放器 DataSource 在 initPlayers 时捕获实例，靠 MainActivity.onResume
+     * 检测代理变化 recreate 刷新；Coil 同理在 recreate 前换新 ImageLoader。
+     */
+    val httpClient: OkHttpClient get() = buildClient(appContext)
 
     companion object {
+        @Volatile private var instance: ApiClient? = null
+        @Volatile private var sharedClient: OkHttpClient? = null
+        @Volatile private var sharedProxyKey: String? = null
+
+        /** 全仓共用固定线程池：分页/预载/探活并发有上限，不再每请求裸 Thread。 */
+        val executor = Executors.newFixedThreadPool(4) { r ->
+            Thread(r, "dysync-api").apply { isDaemon = true }
+        }
+
+        /**
+         * Application 级单例：API、播放流、Coil 共用一个连接池。
+         * 服务器地址变更时重建（baseUrl/mode 在构造时读持久化值）。
+         */
+        fun get(context: Context): ApiClient {
+            val base = SessionStore.baseUrl(context.applicationContext)
+            instance?.takeIf { it.baseUrl == base }?.let { return it }
+            return synchronized(this) {
+                instance?.takeIf { it.baseUrl == base }
+                    ?: ApiClient(context).also { instance = it }
+            }
+        }
+
+        /** 当前代理配置标识，播放页据此检测代理变更并刷新播放器/图片客户端。 */
+        fun proxyKey(context: Context): String =
+            ProxyUtils.proxyKey(ProxyUtils.getProxyConfig(context))
+
+        /** 共享 OkHttpClient；代理配置变更时重建并关闭旧连接池/调度器。 */
         fun buildClient(context: Context): OkHttpClient {
-            val builder = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-            ProxyUtils.createProxy(ProxyUtils.getProxyConfig(context))?.let { builder.proxy(it) }
-            return builder.build()
+            val config = ProxyUtils.getProxyConfig(context)
+            val key = ProxyUtils.proxyKey(config)
+            sharedClient?.takeIf { sharedProxyKey == key }?.let { return it }
+            return synchronized(this) {
+                sharedClient?.takeIf { sharedProxyKey == key } ?: run {
+                    val builder = OkHttpClient.Builder()
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        .readTimeout(30, TimeUnit.SECONDS)
+                    ProxyUtils.createProxy(config)?.let { builder.proxy(it) }
+                    val old = sharedClient
+                    builder.build().also {
+                        sharedClient = it; sharedProxyKey = key
+                        // 旧客户端不再发新请求：关调度器并淘汰空闲连接，
+                        // 避免频繁改代理累积连接池与线程。
+                        old?.let { c ->
+                            c.dispatcher.executorService.shutdown()
+                            c.connectionPool.evictAll()
+                        }
+                    }
+                }
+            }
         }
 
         /** feed 页签 type -> 旧版 viedoType（服务端只支持单值，收藏只含默认收藏夹 2）。 */
@@ -693,9 +761,7 @@ class ApiClient(context: Context) {
     }
 
     private fun <T> async(onResult: (Result<T>) -> Unit, block: () -> T) {
-        Thread {
-            onResult(runCatching(block))
-        }.start()
+        executor.execute { onResult(runCatching(block)) }
     }
 
     /**

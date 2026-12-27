@@ -14,6 +14,13 @@ class FeedPlaybackState {
     var errorRetryId: String? = null
     /** 已切软解兜底的条目 id；解码器选择器据此把软件解码器排前面。 */
     var decoderFallbackId: String? = null
+    /** 最近一次切页方向：+1 上滑前进 / -1 下滑回看，预载据此选目标。 */
+    var lastDirection: Int = 1
+        private set
+
+    fun noteMove(from: Int, to: Int) {
+        if (from >= 0 && to != from) lastDirection = if (to > from) 1 else -1
+    }
 
     val preloadPlayerIndex: Int get() = 1 - currentPlayerIndex
 
@@ -48,11 +55,20 @@ data class PreloadPolicy(
     fun shouldPreload(mode: PlaybackMode): Boolean =
         enabled && mode != PlaybackMode.LOOP
 
-    /** 预载目标位置；随机模式用预选位置，顺序模式下一条，循环/关闭返回 -1。 */
-    fun targetPosition(mode: PlaybackMode, current: Int, size: Int, nextRandom: Int): Int {
+    /**
+     * 预载目标位置；随机模式用预选位置，顺序模式按最近滑动方向取相邻条
+     * （回看时预载上一条，方向端到头则回退另一侧），循环/关闭返回 -1。
+     */
+    fun targetPosition(
+        mode: PlaybackMode, current: Int, size: Int, nextRandom: Int, direction: Int = 1
+    ): Int {
         if (!shouldPreload(mode) || current < 0 || size <= 0) return -1
         return when (mode) {
-            PlaybackMode.SEQUENTIAL -> (current + 1).takeIf { it < size } ?: -1
+            PlaybackMode.SEQUENTIAL -> {
+                val dir = if (direction < 0) -1 else 1
+                (current + dir).takeIf { it in 0 until size }
+                    ?: (current - dir).takeIf { it in 0 until size } ?: -1
+            }
             PlaybackMode.RANDOM -> nextRandom.takeIf { it in 0 until size && it != current } ?: -1
             PlaybackMode.LOOP -> -1
         }

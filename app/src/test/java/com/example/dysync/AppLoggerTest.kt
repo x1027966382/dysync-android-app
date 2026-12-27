@@ -67,4 +67,12 @@ class AppLoggerTest {
         assertTrue(entry.startsWith("12-21 10:00:00.000 I/Auth: "))
         assertFalse(entry.contains("hunter2"))
     }
+
+    @Test
+    fun asyncLogFlushMakesEntriesVisible() {
+        val marker = "async-flush-marker-${System.nanoTime()}"
+        AppLogger.i("Test", marker)
+        AppLogger.flushPending()
+        assertTrue(AppLogger.dump().contains(marker))
+    }
 }

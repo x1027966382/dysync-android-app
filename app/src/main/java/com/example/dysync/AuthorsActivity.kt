@@ -33,7 +33,7 @@ class AuthorsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_authors)
-        api = ApiClient(this)
+        api = ApiClient.get(this)
 
         val toolbar = findViewById<androidx.appcompat.widget.Toolbar>(R.id.authorsToolbar)
         toolbar.setNavigationOnClickListener { finish() }

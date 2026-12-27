@@ -2,19 +2,19 @@
 
 面向 Android 的抖小云原生客户端，基于 Kotlin、Media3 ExoPlayer 与 ViewPager2 构建。以竖屏信息流播放同步到 NAS 的抖音视频为核心，登录时自动识别连接模式：推荐连接 **dysync-bridge** 中间层（Rust 服务，统一接口与本地索引），也可直连抖小云服务端（新旧版均兼容）。Web 界面保留为管理页，处理同步配置等低频功能。
 
-当前版本：**2.7.10**（versionCode 24）。
+当前版本：**2.7.13**（versionCode 27）。
 
 ## 功能
 
-- **竖屏信息流**：全屏上下滑切换、自动连播、下一条预加载（设置可关）；循环/随机/顺序播放模式可切换并记住
+- **竖屏信息流**：全屏上下滑切换、自动连播、相邻条预加载（按滑动方向，设置可关）；循环/随机/顺序播放模式可切换并记住
 - **分类与发现**：全部/喜欢/收藏/关注/合集/短剧页签（带计数），bridge 模式另有收藏夹页签与风格分类 chips；博主列表与博主视频网格；标题/博主搜索
 - **播放控制**：单击暂停、长按 2 倍速、倍速切换、静音、进度拖动；首帧前封面盖住黑屏，播放出错自动重试一次，解码错误自动切软解兜底
 - **画质**：源文件原画直出不转码；画面填充可调（智能/铺满裁切/完整显示，默认智能）；详情显示实际解码分辨率/码率/编码/解码器，日志同步记录
-- **返回恢复**：导航栈保存信息流位置与播放进度，逐层返回原地恢复
+- **返回恢复**：导航栈保存信息流位置与播放进度，逐层返回原地恢复；进程被回收后冷启动恢复上次筛选、条目与进度
 - **封面兜底**：服务端封面缺失时本地抽帧生成并缓存（LRU 上限，设置页可清）
 - **下载与详情**：一键下载到系统 Download；详情可复制标题/ID、进博主页
-- **登录与安全**：服务器地址 + 账号密码登录，模式自动探测；token 经 Android Keystore 加密存储，旧版明文自动迁移；调试日志自动脱敏，可复制/分享
-- **代理**：API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置
+- **登录与安全**：服务器地址 + 账号密码登录，模式自动探测；token 经 Android Keystore 加密存储，旧版明文自动迁移；深链切换服务器需确认，媒体 token 只带给同源地址；调试日志自动脱敏，可复制/分享
+- **代理**：API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置；设置里改代理后回播放页自动刷新播放/图片客户端
 
 ## 连接方式
 
@@ -25,7 +25,7 @@
 
 ## 项目结构
 
-单模块 `:app`，网络与持久化手写（OkHttp + org.json），图片加载 Coil。主要文件：`MainActivity`（播放页组装）、`MainActivityPlayer`（双播放器控制）、`MainActivityFeed`（信息流加载/分类/搜索）、`MainActivityNav`（返回恢复）、`MainActivityDetail`（详情/博主弹层）、`FeedPlaybackState`（播放状态与预载策略）、`VideoQuality`（画面填充/画质诊断纯逻辑）、`FeedAdapter`（信息流）、`ApiClient`（API 与会话）、`SecureToken`（token 加密）、`LoginActivity`、`AuthorsActivity`、`SettingsActivity`、`AppLogger`（脱敏日志）、`ProxyUtils`。
+单模块 `:app`，网络与持久化手写（OkHttp + org.json），图片加载 Coil。主要文件：`MainActivity`（播放页组装）、`MainActivityPlayer`（双播放器控制）、`MainActivityFeed`（信息流加载/分类/搜索）、`MainActivityNav`（返回恢复）、`MainActivityDetail`（详情/博主弹层）、`FeedPlaybackState`（播放状态与预载策略）、`VideoQuality`（画面填充/画质诊断纯逻辑）、`FeedAdapter`（信息流）、`ApiClient`（API 与会话，单例共享连接池与固定线程池）、`SecureToken`（token 加密）、`LoginActivity`、`AuthorsActivity`、`SettingsActivity`、`AppLogger`（脱敏日志）、`ProxyUtils`。
 
 ## 环境与构建
 
@@ -39,7 +39,7 @@
 
 ## CI 与签名
 
-GitHub Actions 在推送 `main` 时自动构建（文档改动不触发）：先跑单元测试，再打包并发布到 GitHub Release（`v<版本>-build<序号>`）。签名使用固定密钥（加密 keystore 在仓库、密码在 Secrets），新版本可覆盖升级。
+GitHub Actions 在推送 `main` 时自动构建（文档改动不触发）：先跑单元测试，再打包、校验固定签名指纹后发布到 GitHub Release（`v<版本>-build<序号>`）；签名 Secrets 缺失或指纹不一致直接失败，绝不发布异签名包。签名使用固定密钥（加密 keystore 在仓库、密码在 Secrets），新版本可覆盖升级。
 
 ## 已知限制
 

@@ -51,6 +51,10 @@ object ProxyUtils {
         )
     }
 
+    /** 代理配置标识：任一字段变化 key 都变，供客户端缓存失效判断。 */
+    fun proxyKey(config: ProxyConfig): String =
+        "${config.enabled}/${config.host.trim()}/${config.port}"
+
     fun saveProxyConfig(context: Context, config: ProxyConfig) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
             .putBoolean(PREFS_PROXY_ENABLED, config.enabled)

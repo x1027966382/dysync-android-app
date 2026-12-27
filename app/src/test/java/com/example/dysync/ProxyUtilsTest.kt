@@ -62,4 +62,18 @@ class ProxyUtilsTest {
         assertFalse(ProxyUtils.isValidPort(0))
         assertFalse(ProxyUtils.isValidPort(70000))
     }
+
+    @Test
+    fun proxyKeyChangesWithAnyField() {
+        val base = ProxyUtils.ProxyConfig(enabled = true, host = "192.168.5.9", port = 7890)
+        assertEquals(ProxyUtils.proxyKey(base), ProxyUtils.proxyKey(base.copy()))
+        assertFalse(ProxyUtils.proxyKey(base) == ProxyUtils.proxyKey(base.copy(enabled = false)))
+        assertFalse(ProxyUtils.proxyKey(base) == ProxyUtils.proxyKey(base.copy(host = "10.0.0.1")))
+        assertFalse(ProxyUtils.proxyKey(base) == ProxyUtils.proxyKey(base.copy(port = 1080)))
+        // host 首尾空白不算变更
+        assertEquals(
+            ProxyUtils.proxyKey(base),
+            ProxyUtils.proxyKey(base.copy(host = " 192.168.5.9 "))
+        )
+    }
 }

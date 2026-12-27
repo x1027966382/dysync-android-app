@@ -1,5 +1,6 @@
 package com.example.dysync
 
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
@@ -26,6 +27,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.viewpager2.widget.ViewPager2
 import androidx.preference.PreferenceManager
+import coil.Coil
 import com.google.android.material.tabs.TabLayout
 import kotlin.random.Random
 
@@ -78,6 +80,10 @@ class MainActivity : AppCompatActivity(), FeedActions {
     internal val categoryChipsRowInitialized: Boolean
         get() = ::categoryChipsRow.isInitialized
 
+    /** onPause 保存恢复状态前确认已完成初始化（未登录直接 finish 时跳过）。 */
+    internal val feedInitialized: Boolean
+        get() = ::api.isInitialized && ::adapter.isInitialized
+
     // 当前筛选条件
     internal var currentType: String? = null
     /** bridge 单个收藏夹/合集/短剧筛选（长按收藏夹页签选择），null 表示该分类全部。 */
@@ -104,6 +110,13 @@ class MainActivity : AppCompatActivity(), FeedActions {
     /** 从博主列表点选进来要定位播放的视频 id（可能不在第一页）。 */
     internal var pendingStartVideoId: String? = null
     internal var pendingStartPagesLeft = 0
+    /** 进程恢复待定位条目与进度（冷启动恢复上次位置，见 MainActivityNav）。 */
+    internal var pendingRestoreVideoId: String? = null
+    internal var pendingRestoreProgressMs = 0L
+    /** initPlayers 时的代理标识；onResume 发现变了就刷新播放器/图片客户端。 */
+    internal var playersProxyKey: String? = null
+    /** 待执行的延迟预载，快速连刷/拖动时取消，避免与当前条抢带宽。 */
+    internal var preloadRunnable: Runnable? = null
     /** 返回导航快照栈：进博主/搜索/收藏夹前压栈，返回原地恢复。 */
     internal val backStack = FeedStateStack()
     internal val doubleBackExit = DoubleBackExit()
@@ -185,7 +198,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_feed)
 
-        api = ApiClient(this)
+        api = ApiClient.get(this)
         pager = findViewById(R.id.feedPager)
         tabs = findViewById(R.id.categoryTabs)
         categoryChipsScroll = findViewById(R.id.categoryChipsScroll)
@@ -230,6 +243,14 @@ class MainActivity : AppCompatActivity(), FeedActions {
                 }
                 playAt(position)
                 if (position >= adapter.size() - 5) loadNextPage()
+            }
+
+            override fun onPageScrollStateChanged(state: Int) {
+                // 开始拖动就取消待执行预载，落页后 playAt 会重新排
+                if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
+                    preloadRunnable?.let { pager.removeCallbacks(it) }
+                    preloadRunnable = null
+                }
             }
         })
 
@@ -289,6 +310,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_EXPORTED
         )
+        // 进程被杀后冷启动恢复上次筛选/种子/条目（博主入口带目标时不覆盖）
+        if (pendingStartVideoId == null && currentAuthorId == null) restoreSavedFeedState()
         initPlayers()
         // 启动并行：先用本地缓存立刻显示风格 chips，feed 先行出画面，
         // summary/categories 后台并行刷新（各自独立线程），谁慢都不挡首屏。
@@ -308,22 +331,51 @@ class MainActivity : AppCompatActivity(), FeedActions {
             currentAuthorName = intent.getStringExtra(EXTRA_AUTHOR_NAME)
             pendingStartVideoId = intent.getStringExtra(EXTRA_VIDEO_ID)
             pendingStartPagesLeft = if (pendingStartVideoId != null) 10 else 0
+            clearPendingRestore() // 博主入口接管定位，进程恢复残留作废
             currentKeyword = null
             reloadFeed(keepPendingStart = true)
         }
     }
 
-    /** dysync:// 唤起：带路径的打开 Web 管理页，只带主机则更新服务器地址进播放页。 */
+    /**
+     * dysync:// 唤起：同服务器带路径的打开 Web 管理页。
+     * 换服务器必须用户确认——任意网页/App 都能发深链，
+     * 未经确认直接改地址+清登录态会被钓鱼/强制登出。
+     */
     private fun handleSchemeIntent(intent: Intent?): Unit? {
         val data = intent?.data ?: return null
         val http = ProxyUtils.dysyncUriToHttp(data.toString()) ?: return null
         val uri = Uri.parse(http)
         val origin = "${uri.scheme}://${uri.authority}"
-        if (origin != SessionStore.baseUrl(this)) {
-            SessionStore.saveBaseUrl(this, origin)
-            SessionStore.clearSession(this)
-        }
         val path = uri.path.orEmpty()
+        if (origin != SessionStore.baseUrl(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("切换服务器？")
+                .setMessage("链接要求把服务器改为：\n$origin\n\n当前登录状态会被清除，需重新登录。确认这是你自己的服务器再继续。")
+                .setPositiveButton("切换") { _, _ ->
+                    SessionStore.saveBaseUrl(this, origin)
+                    SessionStore.clearSession(this)
+                    if (path.isNotEmpty() && path != "/") {
+                        startActivity(
+                            Intent(this, WebActivity::class.java)
+                                .putExtra(WebActivity.EXTRA_TARGET_URL, http)
+                        )
+                    } else {
+                        startActivity(
+                            Intent(this, LoginActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                    finish()
+                }
+                .setNegativeButton("取消") { _, _ ->
+                    // 冷启动被深链拉起时取消则关掉本次唤起，不改任何配置
+                    if (!::pager.isInitialized) finish()
+                }
+                .setOnCancelListener { if (!::pager.isInitialized) finish() }
+                .show()
+            return Unit
+        }
         if (path.isNotEmpty() && path != "/") {
             startActivity(
                 Intent(this, WebActivity::class.java)
@@ -373,6 +425,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         loading = false
         pendingAdvanceAfterLoad = false
         pendingStartVideoId = null
+        clearPendingRestore()
         nextRandomPosition = -1
         currentType = null
         currentCateId = null
@@ -480,6 +533,16 @@ class MainActivity : AppCompatActivity(), FeedActions {
             recreate()
             return
         }
+        if (::api.isInitialized && players.isNotEmpty() &&
+            playersProxyKey != ApiClient.proxyKey(this)
+        ) {
+            // 设置里改了代理：播放器 DataSource 与 Coil 都捕获了旧 OkHttpClient，
+            // 换新 ImageLoader 后重启播放页，initPlayers 会用新客户端重建。
+            AppLogger.i("Proxy", "代理已变更，刷新播放/图片客户端")
+            Coil.setImageLoader((application as DysyncApplication).newImageLoader())
+            recreate()
+            return
+        }
         if (players.isNotEmpty() && !userPaused && currentPosition >= 0) {
             currentPlayer.play()
         }
@@ -487,6 +550,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
     }
 
     override fun onPause() {
+        saveFeedStateForRestore()
         endBoost()
         handler.removeCallbacks(progressRunnable)
         if (players.isNotEmpty()) currentPlayer.pause()

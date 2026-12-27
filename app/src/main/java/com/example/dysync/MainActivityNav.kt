@@ -3,6 +3,7 @@ package com.example.dysync
 import android.view.View
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.preference.PreferenceManager
 
 /**
  * MainActivity 拆分：返回导航（快照栈恢复）（纯搬移，逻辑不变）。
@@ -51,6 +52,22 @@ internal fun MainActivity.pushSnapshot(reason: String) {
     )
 }
 
+/**
+ * 清掉进程恢复的待恢复条目/进度。定位失败、加载失败、用户手动换筛选时调用，
+ * 避免残留状态在之后手动滑到该条时意外 seek 到旧进度。
+ * [failedTargetId] 非空时只清同一 id 的待恢复（见 PendingRestoreLogic）。
+ */
+internal fun MainActivity.clearPendingRestore(failedTargetId: String? = null) {
+    if (failedTargetId != null &&
+        !PendingRestoreLogic.shouldClearOnLocateFailure(pendingRestoreVideoId, failedTargetId)
+    ) return
+    if (pendingRestoreVideoId != null) {
+        AppLogger.i("Nav", "清除待恢复进度 id=$pendingRestoreVideoId")
+    }
+    pendingRestoreVideoId = null
+    pendingRestoreProgressMs = 0L
+}
+
 /** 弹出快照原地恢复：列表/位置/进度/页签/标题全部还原，不重新请求。 */
 internal fun MainActivity.restoreSnapshot(snapshot: FeedStateSnapshot) {
     endBoost()
@@ -59,6 +76,7 @@ internal fun MainActivity.restoreSnapshot(snapshot: FeedStateSnapshot) {
     pendingAdvanceAfterLoad = false
     pendingStartVideoId = null
     pendingStartPagesLeft = 0
+    clearPendingRestore() // 快照恢复接管进度，进程恢复残留不再生效
     nextRandomPosition = -1 // 清随机预选，恢复后按当前条目重新预加载
     programmaticTarget = -1
     currentType = snapshot.type
@@ -154,4 +172,61 @@ internal fun MainActivity.setupBackPressed() {
             }
         }
     })
+}
+
+// ---------- 进程恢复（冷启动回到上次位置） ----------
+
+private const val PREF_RESTORE_PREFIX = "feed_restore_"
+
+/**
+ * 保存当前筛选/种子/条目/进度到 prefs。进程被系统回收后冷启动据此恢复，
+ * 随机序靠保存 seed 还原同一顺序，再用 pendingStart 定位条目。
+ * playAt 切页与 onPause 各存一次；只记 id 与筛选，不记 token。
+ */
+internal fun MainActivity.saveFeedStateForRestore(videoId: String? = null) {
+    if (!feedInitialized) return
+    val id = videoId ?: adapter.itemAt(currentPosition)?.id ?: return
+    val progress = if (players.isNotEmpty() && currentPosition >= 0) {
+        currentPlayer.currentPosition.coerceAtLeast(0)
+    } else 0L
+    PreferenceManager.getDefaultSharedPreferences(this).edit()
+        .putString(PREF_RESTORE_PREFIX + "base", api.baseUrl)
+        .putString(PREF_RESTORE_PREFIX + "type", currentType)
+        .putString(PREF_RESTORE_PREFIX + "cate_id", currentCateId)
+        .putString(PREF_RESTORE_PREFIX + "cate_name", currentCateName)
+        .putString(PREF_RESTORE_PREFIX + "author_id", currentAuthorId)
+        .putString(PREF_RESTORE_PREFIX + "author_name", currentAuthorName)
+        .putString(PREF_RESTORE_PREFIX + "keyword", currentKeyword)
+        .putString(PREF_RESTORE_PREFIX + "category", currentCategory)
+        .putInt(PREF_RESTORE_PREFIX + "seed", seed)
+        .putString(PREF_RESTORE_PREFIX + "video_id", id)
+        .putLong(PREF_RESTORE_PREFIX + "progress_ms", progress)
+        .apply()
+}
+
+/** 冷启动恢复：服务器一致才恢复筛选与种子，条目走 pendingStart 分页定位。 */
+internal fun MainActivity.restoreSavedFeedState() {
+    val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+    val videoId = prefs.getString(PREF_RESTORE_PREFIX + "video_id", null) ?: return
+    if (prefs.getString(PREF_RESTORE_PREFIX + "base", null) != api.baseUrl) return
+    currentType = prefs.getString(PREF_RESTORE_PREFIX + "type", null)
+    currentCateId = prefs.getString(PREF_RESTORE_PREFIX + "cate_id", null)
+    currentCateName = prefs.getString(PREF_RESTORE_PREFIX + "cate_name", null)
+    currentAuthorId = prefs.getString(PREF_RESTORE_PREFIX + "author_id", null)
+    currentAuthorName = prefs.getString(PREF_RESTORE_PREFIX + "author_name", null)
+    currentKeyword = prefs.getString(PREF_RESTORE_PREFIX + "keyword", null)
+    currentCategory = prefs.getString(PREF_RESTORE_PREFIX + "category", null)
+    seed = prefs.getInt(PREF_RESTORE_PREFIX + "seed", seed)
+    pendingStartVideoId = videoId
+    pendingStartPagesLeft = 10
+    pendingRestoreVideoId = videoId
+    pendingRestoreProgressMs = prefs.getLong(PREF_RESTORE_PREFIX + "progress_ms", 0L)
+    // 页签与恢复的 type 对齐（抑制监听，避免触发 reload 覆盖恢复）
+    val tabIndex = categories.indexOfFirst { it.type == currentType }
+    if (tabIndex > 0) {
+        suppressTabListener = true
+        tabs.getTabAt(tabIndex)?.select()
+        suppressTabListener = false
+    }
+    AppLogger.i("Nav", "进程恢复 type=$currentType author=$currentAuthorId id=$videoId")
 }

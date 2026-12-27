@@ -27,6 +27,8 @@ internal fun MainActivity.reloadFeed(keepPendingStart: Boolean = false) {
     if (!keepPendingStart) {
         pendingStartVideoId = null
         pendingStartPagesLeft = 0
+        // 手动换筛选/刷新：进程恢复的待恢复进度作废，防止之后意外 seek
+        clearPendingRestore()
     }
     programmaticTarget = -1
     feedPageSize = 20
@@ -68,6 +70,7 @@ internal fun MainActivity.loadPage(generation: Int, replace: Boolean) {
                 if (replace) {
                     adapter.setItems(feedPage.items)
                     if (feedPage.items.isEmpty()) {
+                        clearPendingRestore(pendingStartVideoId)
                         pendingStartVideoId = null
                         showState(loading = false, message = "这里还没有视频\n先去管理页同步一些抖音视频吧", retry = true)
                     } else if (!handlePendingStart()) {
@@ -133,6 +136,7 @@ internal fun MainActivity.handlePendingStart(): Boolean {
         return true
     }
     pendingStartVideoId = null
+    clearPendingRestore(targetId)
     AppLogger.w("Feed", "博主点选视频未找到 id=$targetId，从第一条播放")
     return false
 }
@@ -324,6 +328,7 @@ internal fun MainActivity.showCollectionPicker() {
 
 internal fun MainActivity.handleApiError(e: Throwable, replace: Boolean) {
     pendingAdvanceAfterLoad = false
+    clearPendingRestore(pendingStartVideoId)
     pendingStartVideoId = null
     AppLogger.e("Feed", "加载失败 replace=$replace: ${e.message}")
     if ((e as? ApiException)?.unauthorized == true) {

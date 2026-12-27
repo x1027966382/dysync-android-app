@@ -10,6 +10,9 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.Date
 import java.util.Locale
 
@@ -86,7 +89,22 @@ class LogRingBuffer(private val capacity: Int = LogCore.MAX_ENTRIES) {
 object AppLogger {
     private val buffer = LogRingBuffer()
     private val lock = Any()
-    private val timeFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+    // SimpleDateFormat 非线程安全，日志多线程打点，用 ThreadLocal 各用一份
+    private val timeFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+    }
+
+    /**
+     * 日志写盘单线程异步队列：log() 只入队，不在调用线程做文件 IO
+     * （主线程切页打点不再同步 append/轮转掉帧）。队列有界、满时丢最旧，
+     * 日志洪泛不拖垮内存。崩溃路径 logCrash 先 flush 再同步刷盘。
+     */
+    private val writeExecutor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(1000),
+        { r -> Thread(r, "dysync-log").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
     @Volatile private var logFile: File? = null
     @Volatile private var initialized = false
 
@@ -115,7 +133,7 @@ object AppLogger {
     }
 
     private fun log(level: String, tag: String, message: String) {
-        val entry = LogCore.formatEntry(timeFormat.format(Date()), level, tag, message)
+        val entry = LogCore.formatEntry(timeFormat.get()!!.format(Date()), level, tag, message)
         buffer.add(entry)
         runCatching {
             when (level) {
@@ -125,7 +143,14 @@ object AppLogger {
                 else -> Log.e(tag, entry)
             }
         }
-        appendToFile(entry)
+        writeExecutor.execute { appendToFile(entry) }
+    }
+
+    /** 等异步队列里已入队的日志写完（崩溃刷盘/导出/清空前调用）。 */
+    fun flushPending(timeoutMs: Long = 2_000) {
+        runCatching {
+            writeExecutor.submit { }.get(timeoutMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun appendToFile(entry: String) {
@@ -141,10 +166,11 @@ object AppLogger {
         }
     }
 
-    /** 崩溃前同步刷盘：把整段文本直接追加进文件。 */
+    /** 崩溃前同步刷盘：先等异步队列写完保序，再把崩溃文本直接追加进文件。 */
     fun logCrash(thread: Thread, throwable: Throwable) {
+        flushPending()
         val entry = LogCore.formatEntry(
-            timeFormat.format(Date()), "E", "Crash",
+            timeFormat.get()!!.format(Date()), "E", "Crash",
             "未捕获异常 thread=${thread.name}: ${throwable.javaClass.name}: ${throwable.message}"
         )
         buffer.add(entry)
@@ -152,7 +178,7 @@ object AppLogger {
         val stack = runCatching { Log.getStackTraceString(throwable) }
             .getOrElse { throwable.stackTraceToString() }
         stack.lineSequence().forEach { line ->
-            val e = LogCore.formatEntry(timeFormat.format(Date()), "E", "Crash", line)
+            val e = LogCore.formatEntry(timeFormat.get()!!.format(Date()), "E", "Crash", line)
             buffer.add(e)
             appendToFile(e)
         }
@@ -160,6 +186,7 @@ object AppLogger {
 
     /** 全部日志文本（优先文件内容，含上次运行；文件不可用时用内存缓冲）。 */
     fun dump(): String {
+        flushPending() // 导出含刚打的日志，不漏队列里未写盘的
         val file = logFile
         val fromFile = runCatching {
             if (file != null && file.exists()) file.readText().trimEnd() else ""
@@ -170,6 +197,7 @@ object AppLogger {
     fun entryCount(): Int = buffer.size()
 
     fun clear() {
+        flushPending() // 先写完再清，避免队列里的旧日志清完又写回来
         buffer.clear()
         synchronized(lock) {
             runCatching { logFile?.writeText("") }

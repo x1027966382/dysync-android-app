@@ -47,7 +47,7 @@ class LoginActivity : AppCompatActivity() {
         // 已有 token 时先验证会话，有效直接进播放页
         if (SessionStore.token(this) != null) {
             setLoading(true)
-            ApiClient(this).session { result ->
+            ApiClient.get(this).session { result ->
                 runOnUiThread {
                     setLoading(false)
                     if (result.isSuccess) {
@@ -79,7 +79,7 @@ class LoginActivity : AppCompatActivity() {
         SessionStore.saveBaseUrl(this, server)
         setLoading(true)
         errorText.visibility = View.GONE
-        ApiClient(this).login(username, password) { result ->
+        ApiClient.get(this).login(username, password) { result ->
             runOnUiThread {
                 loginInFlight.set(false)
                 setLoading(false)

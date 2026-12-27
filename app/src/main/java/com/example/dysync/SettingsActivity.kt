@@ -123,6 +123,9 @@ class SettingsFragment : PreferenceFragmentCompat() {
         findPreference<Preference>("pref_logout")?.setOnPreferenceClickListener {
             AppLogger.i("Settings", "退出登录")
             SessionStore.clearSession(requireContext())
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
             toast("已退出登录")
             val intent = Intent(requireContext(), LoginActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -153,6 +156,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
         findPreference<Preference>("pref_clear_data")?.setOnPreferenceClickListener {
             AppLogger.i("Settings", "清除登录状态与网页数据")
+            SessionStore.clearSession(requireContext())
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
             WebStorage.getInstance().deleteAllData()

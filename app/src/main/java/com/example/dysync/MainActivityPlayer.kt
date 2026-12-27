@@ -27,6 +27,7 @@ import androidx.preference.PreferenceManager
 // ---------- 播放器 ----------
 
 internal fun MainActivity.initPlayers() {
+    playersProxyKey = ApiClient.proxyKey(this)
     val dataSourceFactory = OkHttpDataSource.Factory(api.httpClient)
         .setUserAgent("DysyncApp/2.0")
     players = (0..1).map {
@@ -214,6 +215,7 @@ internal fun MainActivity.playAt(position: Int) {
     }
     // 出错后播放器停在 IDLE：同一条也要重新 prepare 才能恢复，不能直接 return
     if (playbackState.decoderFallbackId != item.id) playbackState.decoderFallbackId = null
+    playbackState.noteMove(currentPosition, position)
     currentPosition = position
     userPaused = false
     AppLogger.i(
@@ -241,14 +243,26 @@ internal fun MainActivity.playAt(position: Int) {
     }
     applyPlaybackSettings(currentPlayer)
     attachPlayerToHolder(position)
+    // 进程恢复定位到上次条目时续播进度（只认 id 匹配，避免串条）
+    if (pendingRestoreVideoId == item.id) {
+        if (pendingRestoreProgressMs > 3_000) currentPlayer.seekTo(pendingRestoreProgressMs)
+        pendingRestoreVideoId = null
+        pendingRestoreProgressMs = 0L
+    }
     currentPlayer.playWhenReady = true
     currentPlayer.play()
+    saveFeedStateForRestore(item.id)
 
-    // 当前条先播稳再预载，避免双路抢带宽/解码器导致卡屏
+    // 当前条先播稳再预载，避免双路抢带宽/解码器导致卡屏；
+    // 新切页先取消上一条排的预载，快速连刷不堆积
+    preloadRunnable?.let { pager.removeCallbacks(it) }
+    preloadRunnable = null
     val pos = currentPosition
     val policy = preloadPolicy()
     if (policy.shouldPreload(playbackMode)) {
-        pager.postDelayed({ if (pos == currentPosition) preloadNext() }, policy.delayMs)
+        val runnable = Runnable { if (pos == currentPosition) preloadNext() }
+        preloadRunnable = runnable
+        pager.postDelayed(runnable, policy.delayMs)
     }
 }
 
@@ -282,7 +296,9 @@ internal fun MainActivity.preloadNext() {
             if (adapter.size() < total) loadNextPage()
             nextRandomPosition
         }
-        PlaybackMode.SEQUENTIAL -> position + 1
+        PlaybackMode.SEQUENTIAL -> preloadPolicy().targetPosition(
+            playbackMode, position, adapter.size(), -1, playbackState.lastDirection
+        )
         PlaybackMode.LOOP -> -1
     }
     val next = adapter.itemAt(preloadPosition) ?: return

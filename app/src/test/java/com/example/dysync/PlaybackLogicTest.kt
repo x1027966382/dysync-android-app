@@ -161,4 +161,14 @@ class PlaybackLogicTest {
         assertEquals(16, epoch.length)
         assertEquals("未知", DetailFormat.dateTime("0"))
     }
+
+    @Test
+    fun pendingRestoreClearedWhenTargetNotFound() {
+        // 定位失败的是待恢复条目本身 -> 清，避免之后手动滑到意外 seek
+        assertTrue(PendingRestoreLogic.shouldClearOnLocateFailure("v1", "v1"))
+        // 失败的是别的条目 -> 不误清本可恢复的进度
+        assertFalse(PendingRestoreLogic.shouldClearOnLocateFailure("v1", "v2"))
+        assertFalse(PendingRestoreLogic.shouldClearOnLocateFailure(null, "v1"))
+        assertFalse(PendingRestoreLogic.shouldClearOnLocateFailure("v1", null))
+    }
 }
