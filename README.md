@@ -2,7 +2,7 @@
 
 面向 Android 的抖小云原生客户端，基于 Kotlin、Media3 ExoPlayer 与 ViewPager2 构建。以竖屏信息流播放同步到 NAS 的抖音视频为核心，登录时自动识别连接模式：推荐连接 **dysync-bridge** 中间层（Rust 服务，统一接口与本地索引），也可直连抖小云服务端（新旧版均兼容）。Web 界面保留为管理页，处理同步配置等低频功能。
 
-当前版本：**2.7.6**（versionCode 20）。
+当前版本：**2.7.7**（versionCode 21）。
 
 ## 功能
 

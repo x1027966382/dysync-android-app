@@ -708,17 +708,17 @@ class MainActivity : AppCompatActivity(), FeedActions {
         text = if (count > 0) "$label $count" else label
         textSize = 13f
         setTextColor(if (selected) Color.WHITE else 0xDDFFFFFF.toInt())
-        setPadding(14.dp(), 6.dp(), 14.dp(), 6.dp())
+        setPadding(dpOf(14), dpOf(6), dpOf(14), dpOf(6))
         background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 999f
             setColor(if (selected) 0xFFFE2C55.toInt() else 0x66000000)
-            if (!selected) setStroke(1.dp(), 0x55FFFFFF)
+            if (!selected) setStroke(dpOf(1), 0x55FFFFFF)
         }
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = 8.dp() }
+        ).apply { marginEnd = dpOf(8) }
         setOnClickListener { onClick() }
     }
 
