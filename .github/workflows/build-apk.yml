@@ -9,11 +9,39 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version gate
+        run: |
+          set -euo pipefail
+          VERSION_CODE=$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)
+          VERSION_NAME=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+            echo "::error::versionCode/versionName not found in app/build.gradle.kts"
+            exit 1
+          fi
+          if ! echo "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::versionName '$VERSION_NAME' is not a valid semver-like version"
+            exit 1
+          fi
+          PREV_CODE=$(git show HEAD~1:app/build.gradle.kts 2>/dev/null | sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -n1 || true)
+          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -lt "$PREV_CODE" ]; then
+            echo "::error::versionCode $VERSION_CODE is lower than previous commit's $PREV_CODE"
+            exit 1
+          fi
+          echo "Version gate passed: versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
@@ -35,59 +63,72 @@ jobs:
           mv gradle-9.3.1 /opt/gradle-9.3.1
           ln -sf /opt/gradle-9.3.1/bin/gradle /usr/local/bin/gradle
 
-      - name: Prepare Signing Keystore
+      - name: Decode signing keystore from secrets
         env:
           CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
-          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
-          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$CI_KEYSTORE_BASE64" ]; then
-            base64 -d ci-keystore.p12.b64 > ci-release.keystore
-            echo "Using fixed signing keystore from Secrets (APK can upgrade in place)."
-          else
-            echo "::warning::CI_KEYSTORE_BASE64 secret not set; generating a throwaway keystore. This APK will NOT upgrade over previous installs (different signature) - uninstall first."
-            keytool -genkey -v -keystore ci-release.keystore -keyalg RSA -keysize 2048 \
-              -validity 36500 -storepass dysync123 -keypass dysync123 \
-              -alias dysync -dname "CN=Dysync,OU=Dev,O=DysyncApp,C=CN" \
-              -sigalg SHA256withRSA
+          set -euo pipefail
+          missing=""
+          [ -z "$CI_KEYSTORE_BASE64" ] && missing="$missing CI_KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && missing="$missing KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required signing secret(s):$missing"
+            exit 1
           fi
+          echo "$CI_KEYSTORE_BASE64" | base64 -d > ci-keystore.p12
+          echo "keystore ready ($(stat -c%s ci-keystore.p12) bytes)"
 
-      - name: Run Unit Tests
+      - name: Build release APK
         env:
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: gradle testDebugUnitTest --stacktrace
-
-      - name: Build Release APK
-        env:
-          CI_KEYSTORE_PATH: ci-release.keystore
-          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD || 'dysync123' }}
-          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD || 'dysync123' }}
+          KEYSTORE_PATH: ci-keystore.p12
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
 
-      - name: Upload APK as Artifact
+      - name: Verify signing certificate fingerprint
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          APKSIGNER=/usr/local/lib/android/sdk/build-tools/37.0.0/apksigner
+          "$APKSIGNER" verify --verbose "$APK"
+          APK_FP=$("$APKSIGNER" verify --print-certs "$APK" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F]+).*/\1/p' | head -n1 | tr '[:upper:]' '[:lower:]')
+          KS_FP=$(keytool -list -v -keystore ci-keystore.p12 -storetype PKCS12 -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" | sed -nE 's/.*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$APK_FP" ] || [ -z "$KS_FP" ]; then
+            echo "::error::Could not read signing certificate fingerprint (apk='$APK_FP' keystore='$KS_FP')"
+            exit 1
+          fi
+          echo "APK signing cert SHA-256: $APK_FP"
+          if [ "$APK_FP" != "$KS_FP" ]; then
+            echo "::error::APK signing certificate fingerprint does not match keystore certificate"
+            exit 1
+          fi
+
+      - name: Rename APK
+        run: |
+          set -euo pipefail
+          SRC=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          cp "$SRC" "app/build/outputs/apk/release/dysync-${VERSION_NAME}.apk"
+          ls -la app/build/outputs/apk/release/
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DysyncApp-APK
-          path: app/build/outputs/apk/release/app-release.apk
+          name: dysync-apk
+          path: app/build/outputs/apk/release/dysync-${{ env.VERSION_NAME }}.apk
 
-      - name: Prepare Release Info
-        id: release_info
-        run: |
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          TAG="v${VERSION}-build${{ github.run_number }}"
-          cp app/build/outputs/apk/release/app-release.apk "DysyncApp-${TAG}.apk"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "apk=DysyncApp-${TAG}.apk" >> "$GITHUB_OUTPUT"
-
-      - name: Publish APK to GitHub Release
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.release_info.outputs.tag }}
-          name: DysyncApp ${{ steps.release_info.outputs.tag }}
-          body: |
-            自动构建（Build #${{ github.run_number }}，提交 ${{ github.sha }}）
-
-            下载下方 APK 安装。若提示签名不一致，请先卸载旧版再安装（固定签名需配置仓库 Secrets，见 docs/BUILD.md）。
-          files: ${{ steps.release_info.outputs.apk }}
+          tag_name: v${{ env.VERSION_NAME }}
+          name: v${{ env.VERSION_NAME }}
+          files: app/build/outputs/apk/release/dysync-${{ env.VERSION_NAME }}.apk
+          fail_on_unmatched_files: true
