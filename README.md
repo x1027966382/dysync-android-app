@@ -2,7 +2,7 @@
 
 面向 Android 的抖小云原生客户端，基于 Kotlin、Media3 ExoPlayer 与 ViewPager2 构建。以竖屏信息流播放同步到 NAS 的抖音视频为核心，登录时自动识别连接模式：推荐连接 **dysync-bridge** 中间层（Rust 服务，统一接口与本地索引），也可直连抖小云服务端（新旧版均兼容）。Web 界面保留为管理页，处理同步配置等低频功能。
 
-当前版本：**2.7.15**（versionCode 29）。
+当前版本：**2.7.16**（versionCode 30）。
 
 ## 功能
 
@@ -40,7 +40,7 @@
 
 ## CI 与签名
 
-GitHub Actions 在推送 `main` 时自动构建（文档改动不触发）：先跑单元测试，再打包、校验固定签名指纹后发布到 GitHub Release（`v<版本>-build<序号>`）；签名 Secrets 缺失或指纹不一致直接失败，绝不发布异签名包。签名使用固定密钥（keystore 与密码均在 CI Secrets，仓库内不存密钥文件），新版本可覆盖升级。
+GitHub Actions 在推送 `main` 时自动构建（文档改动不触发）：先跑单元测试，再打包、校验固定签名指纹后发布到 GitHub Release（`v<版本>-build<序号>`）；签名 Secrets 缺失或指纹不一致直接失败，绝不发布异签名包。签名使用固定密钥（密码保护的 keystore 以 base64 存仓库文件、密码在 CI Secrets），新版本可覆盖升级。
 
 ## 已知限制
 
