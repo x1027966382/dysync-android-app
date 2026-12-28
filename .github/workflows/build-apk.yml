@@ -67,20 +67,19 @@ jobs:
 
       - name: Prepare Signing Keystore
         env:
-          CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
           CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
           CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           missing=""
-          [ -z "$CI_KEYSTORE_BASE64" ] && missing="$missing CI_KEYSTORE_BASE64"
+          [ ! -s ci-keystore.p12.b64 ] && missing="$missing ci-keystore.p12.b64"
           [ -z "$CI_KEYSTORE_PASSWORD" ] && missing="$missing CI_KEYSTORE_PASSWORD"
           [ -z "$CI_KEY_PASSWORD" ] && missing="$missing CI_KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            echo "::error::Missing required signing secret(s):$missing"
+            echo "::error::Missing required signing password secret(s)/file(s):$missing"
             exit 1
           fi
-          echo "$CI_KEYSTORE_BASE64" | base64 -d > ci-release.keystore
+          base64 -d ci-keystore.p12.b64 > ci-release.keystore
           echo "keystore ready ($(stat -c%s ci-release.keystore) bytes)"
 
       - name: Unit tests
