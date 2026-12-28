@@ -145,6 +145,23 @@ object PlaybackModeLogic {
     }
 }
 
+/** 屏幕常亮决策（纯逻辑，可测）：只在真正播放/缓冲中保持，暂停即清除。 */
+object KeepScreenOnLogic {
+
+    /**
+     * [isPlaying] 实际出画出声中；[isBuffering] 缓冲中（首帧/卡顿恢复期别让屏幕暗下去）；
+     * [playWhenReady] 用户意图播放；[userPaused] 用户手动暂停。
+     * 音频焦点被抢（来电/其他 App）时 isPlaying=false 且不在缓冲 -> 清除常亮；
+     * 焦点恢复自动续播后由播放事件重新点亮。
+     */
+    fun shouldKeep(
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        playWhenReady: Boolean,
+        userPaused: Boolean
+    ): Boolean = !userPaused && playWhenReady && (isPlaying || isBuffering)
+}
+
 /** 进程恢复待恢复进度的清理决策（纯逻辑，可测）。 */
 object PendingRestoreLogic {
 

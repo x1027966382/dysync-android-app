@@ -250,25 +250,38 @@ object ApiParser {
 
     /**
      * 判断 /api/health 响应是不是 dysync-bridge。
-     * 要求信封 code=0 且 data.status="ok"，并带 bridge 特有的 totalVideos
-     * 与 version/upstream 字段，避免把其它服务的健康检查误判成 bridge。
+     * bridge 免登录 health 已瘦身为只回 status=ok + version（不再带总量/上游状态），
+     * 探测只依赖 status（信封 data 内或顶层均可，code 存在时须为 0），
+     * 并要求 version/totalVideos/upstream 任一 bridge 标识字段在场，
+     * 避免把其它服务的 status=ok 健康检查误判成 bridge。
      * 任何解析失败都返回 false（按直连抖小云处理）。
      */
-    fun isBridgeHealth(body: String): Boolean = bridgeHealthTotalVideos(body) != null
+    fun isBridgeHealth(body: String): Boolean {
+        if (isHtml(body)) return false
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return false
+        if (root.has("code") && root.optInt("code", -1) != 0) return false
+        val data = root.optJSONObject("data")
+        val status = data?.optString("status").orEmpty()
+            .ifBlank { root.optString("status") }
+        if (status != "ok") return false
+        return listOf("version", "totalVideos", "upstream").any { key ->
+            (data?.has(key) == true) || root.has(key)
+        }
+    }
 
     /**
-     * 解析 bridge /api/health 的视频总数；不是 bridge（或解析失败）返回 null。
-     * 设置页「测试连接」用它区分 bridge 与直连，避免 bridge 根路径 404 被误报。
+     * 解析 bridge /api/health 的视频总数；不是 bridge、或瘦身响应未带总量时返回 null。
+     * 设置页「测试连接」用 isBridgeHealth 判模式，总量有才展示、没有不算失败。
      */
     fun bridgeHealthTotalVideos(body: String): Long? {
-        if (isHtml(body)) return null
+        if (!isBridgeHealth(body)) return null
         val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
-        if (root.optInt("code", -1) != 0) return null
-        val data = root.optJSONObject("data") ?: return null
-        val isBridge = data.optString("status") == "ok" &&
-            data.has("totalVideos") &&
-            (data.has("version") || data.has("upstream"))
-        return if (isBridge) data.optLong("totalVideos", 0L) else null
+        val data = root.optJSONObject("data")
+        return when {
+            data?.has("totalVideos") == true -> data.optLong("totalVideos", 0L)
+            root.has("totalVideos") -> root.optLong("totalVideos", 0L)
+            else -> null
+        }
     }
 
     /** 时间字段兼容字符串（直连）与 epoch 毫秒数字（bridge）；数字转字符串交给 DetailFormat。 */

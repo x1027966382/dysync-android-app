@@ -192,6 +192,7 @@ class FeedAdapter(
         fun unbind() {
             boundItem = null
             ThumbCache.unbind(coverImage)
+            AvatarImage.unbind(avatarImage)
             if (playerView.player != null) playerView.player = null
         }
 

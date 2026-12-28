@@ -208,7 +208,7 @@ class WebActivity : AppCompatActivity() {
             // NAS 多为局域网 HTTP；混合内容用兼容模式而不是无条件全放行
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             mediaPlaybackRequiresUserGesture = false
-            userAgentString += " DysyncApp/2.0"
+            userAgentString += " " + AppUserAgent.of(this@WebActivity)
             cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
             allowContentAccess = true

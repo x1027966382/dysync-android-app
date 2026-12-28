@@ -1,7 +1,10 @@
 package com.example.dysync
 
 import android.view.View
+import android.view.WindowManager
 import android.widget.Toast
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -29,7 +32,7 @@ import androidx.preference.PreferenceManager
 internal fun MainActivity.initPlayers() {
     playersProxyKey = ApiClient.proxyKey(this)
     val dataSourceFactory = OkHttpDataSource.Factory(api.httpClient)
-        .setUserAgent("DysyncApp/2.0")
+        .setUserAgent(AppUserAgent.of(this))
     players = (0..1).map {
         // 每个播放器必须用独立的 LoadControl：共享同一实例但播放线程不同会抛
         // "Players that share the same LoadControl must share the same playback thread"
@@ -56,6 +59,20 @@ internal fun MainActivity.initPlayers() {
                 // 不用 REPEAT_MODE_ONE：它会吞掉 ENDED 事件，三种模式统一在
                 // onCurrentVideoEnded 里处理（循环=seek 回开头重播）
                 repeatMode = Player.REPEAT_MODE_OFF
+                // 音频焦点：来电/其他 App 播放时自动暂停（或压低音量），
+                // 焦点恢复自动续播；耳机拔出自动暂停（becoming noisy）。
+                // 双播放器都配：Media3 只在 playWhenReady=true 且非 IDLE/ENDED
+                // 时请求焦点，预载播放器恒 playWhenReady=false（preloadNext 设置、
+                // 切页时旧当前先 pause 再轮换），不会抢焦点；被提升为当前后
+                // play() 才请求。
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(),
+                    /* handleAudioFocus = */ true
+                )
+                setHandleAudioBecomingNoisy(true)
                 addListener(playerListener(this))
                 addAnalyticsListener(diagnosticsListener(this))
             }
@@ -90,7 +107,28 @@ internal fun MainActivity.playerListener(player: ExoPlayer) = object : Player.Li
             }
     }
 
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        if (player == currentPlayer) updateKeepScreenOn()
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (player == currentPlayer) updateKeepScreenOn()
+    }
+
+    override fun onPlaybackSuppressionReasonChanged(reason: Int) {
+        // 音频焦点被抢/恢复的留痕，真机验证来电、其他 App 播放时看这条
+        if (player == currentPlayer) {
+            AppLogger.i(
+                "Player",
+                "播放抑制 reason=$reason id=${playerItemIds[player]} " +
+                    "playing=${player.isPlaying} playWhenReady=${player.playWhenReady}"
+            )
+            updateKeepScreenOn()
+        }
+    }
+
     override fun onPlaybackStateChanged(playbackState: Int) {
+        if (player == currentPlayer) updateKeepScreenOn()
         if (player == currentPlayer) {
             val name = when (playbackState) {
                 Player.STATE_IDLE -> "IDLE"
@@ -179,6 +217,24 @@ internal fun MainActivity.diagnosticsListener(player: ExoPlayer) = object : Anal
     }
 }
 
+/**
+ * 屏幕常亮只在当前条播放/缓冲中保持，暂停（手动/焦点被抢）/播完/退后台清除，
+ * 不再进播放页就无条件常亮耗电（决策见 KeepScreenOnLogic）。
+ */
+internal fun MainActivity.updateKeepScreenOn() {
+    val keep = players.isNotEmpty() && KeepScreenOnLogic.shouldKeep(
+        isPlaying = currentPlayer.isPlaying,
+        isBuffering = currentPlayer.playbackState == Player.STATE_BUFFERING,
+        playWhenReady = currentPlayer.playWhenReady,
+        userPaused = userPaused
+    )
+    if (keep) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+}
+
 internal fun MainActivity.currentHolder(): FeedAdapter.FeedViewHolder? {
     if (currentPosition < 0) return null
     val recycler = pager.getChildAt(0) as? RecyclerView ?: return null
@@ -251,6 +307,7 @@ internal fun MainActivity.playAt(position: Int) {
     }
     currentPlayer.playWhenReady = true
     currentPlayer.play()
+    updateKeepScreenOn()
     saveFeedStateForRestore(item.id)
 
     // 当前条先播稳再预载，避免双路抢带宽/解码器导致卡屏；

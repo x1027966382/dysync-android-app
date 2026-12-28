@@ -195,7 +195,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.BLACK
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // 屏幕常亮不再无条件加：播放/缓冲中才保持（见 updateKeepScreenOn）
         setContentView(R.layout.activity_feed)
 
         api = ApiClient.get(this)
@@ -304,11 +304,13 @@ class MainActivity : AppCompatActivity(), FeedActions {
             pendingStartPagesLeft = if (pendingStartVideoId != null) 10 else 0
         }
 
+        // DownloadManager 完成广播由系统发出：NOT_EXPORTED 仍可收到系统广播，
+        // 同时挡掉其他 App 伪造同名广播触发误报。
         ContextCompat.registerReceiver(
             this,
             downloadReceiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-            ContextCompat.RECEIVER_EXPORTED
+            ContextCompat.RECEIVER_NOT_EXPORTED
         )
         // 进程被杀后冷启动恢复上次筛选/种子/条目（博主入口带目标时不覆盖）
         if (pendingStartVideoId == null && currentAuthorId == null) restoreSavedFeedState()
@@ -320,6 +322,8 @@ class MainActivity : AppCompatActivity(), FeedActions {
         loadSummary()
         loadCategories()
         setupBackPressed()
+        // 静默检查更新：每天最多一次，有新版才弹窗（设置里可关）
+        UpdateUi.maybeSilentCheck(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -401,6 +405,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         }
         currentHolder()?.centerPlayIcon?.visibility =
             if (userPaused) View.VISIBLE else View.GONE
+        updateKeepScreenOn()
     }
 
     override fun onAuthorClick(item: FeedItem) = showAuthorSheet(item, underDialog = null)
@@ -546,6 +551,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         if (players.isNotEmpty() && !userPaused && currentPosition >= 0) {
             currentPlayer.play()
         }
+        if (players.isNotEmpty()) updateKeepScreenOn()
         handler.post(progressRunnable)
     }
 
@@ -554,6 +560,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
         endBoost()
         handler.removeCallbacks(progressRunnable)
         if (players.isNotEmpty()) currentPlayer.pause()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onPause()
     }
 

@@ -178,9 +178,16 @@ class ApiParserTest {
                 """{"code":0,"data":{"status":"ok","version":"0.1.0","upstream":"ok","totalVideos":55974}}"""
             )
         )
+        // 瘦身响应：只回 status=ok + version（信封内/顶层均可）也认 bridge
+        assertTrue(
+            ApiParser.isBridgeHealth(
+                """{"code":0,"data":{"status":"ok","version":"0.2.0"}}"""
+            )
+        )
+        assertTrue(ApiParser.isBridgeHealth("""{"status":"ok","version":"0.2.0"}"""))
         // 直连抖小云旧版：health 路径回 SPA 网页
         assertFalse(ApiParser.isBridgeHealth("<!DOCTYPE html><html></html>"))
-        // 其它服务的健康检查（缺 bridge 特有字段）不误判
+        // 其它服务的健康检查（只有 status、无 bridge 标识字段）不误判
         assertFalse(ApiParser.isBridgeHealth("""{"code":0,"data":{"status":"ok"}}"""))
         assertFalse(ApiParser.isBridgeHealth("""{"code":404,"message":"not found"}"""))
         assertFalse(ApiParser.isBridgeHealth("not json"))
@@ -194,7 +201,13 @@ class ApiParserTest {
                 """{"code":0,"data":{"status":"ok","version":"0.1.0","upstream":"ok","totalVideos":55972}}"""
             )
         )
-        // 非 bridge 一律 null，设置页据此回退直连检查
+        // 瘦身响应是 bridge 但不带总量：总量 null（设置页不展示条数、不算失败）
+        assertNull(
+            ApiParser.bridgeHealthTotalVideos(
+                """{"code":0,"data":{"status":"ok","version":"0.2.0"}}"""
+            )
+        )
+        // 非 bridge 一律 null
         assertNull(ApiParser.bridgeHealthTotalVideos("<!DOCTYPE html><html></html>"))
         assertNull(ApiParser.bridgeHealthTotalVideos("""{"code":404,"message":"not found"}"""))
         assertNull(ApiParser.bridgeHealthTotalVideos("""{"code":0,"data":{"status":"ok"}}"""))

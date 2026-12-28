@@ -149,6 +149,17 @@
             android:selectable="false" />
 
         <Preference
+            android:key="pref_check_update"
+            android:title="检查更新"
+            android:summary="查 GitHub 最新正式版，有新版自动测速选最快加速线路下载安装" />
+
+        <SwitchPreferenceCompat
+            android:key="auto_update_check"
+            android:title="自动检查更新"
+            android:summary="每天最多静默检查一次，有新版才提示"
+            android:defaultValue="true" />
+
+        <Preference
             android:key="pref_github"
             android:title="项目源码"
             android:summary="https://github.com/x1027966382/dysync-android-app"

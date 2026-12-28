@@ -21,8 +21,12 @@ class DebugLogActivity : AppCompatActivity() {
         text = findViewById(R.id.debugLogText)
 
         findViewById<Button>(R.id.debugLogCopy).setOnClickListener {
-            DebugLogExport.copyToClipboard(this)
-            Toast.makeText(this, "日志已复制，可直接粘贴发送", Toast.LENGTH_SHORT).show()
+            val ok = DebugLogExport.copyToClipboard(this)
+            Toast.makeText(
+                this,
+                if (ok) "日志已复制，可直接粘贴发送" else "复制失败，可改用分享日志",
+                Toast.LENGTH_SHORT
+            ).show()
         }
         findViewById<Button>(R.id.debugLogShare).setOnClickListener {
             DebugLogExport.share(this)

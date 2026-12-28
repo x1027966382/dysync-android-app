@@ -9,8 +9,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.ImageView
+import coil.dispose
 import coil.load
 import java.io.File
+import java.lang.ref.WeakReference
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -37,8 +39,9 @@ object ThumbCache {
     }
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** 正在抽帧的 videoId -> 等待回填的 ImageView（弱引用语义靠 tag 校验防错位）。 */
-    private val inFlight = ConcurrentHashMap<String, MutableList<ImageView>>()
+    /** 正在抽帧的 videoId -> 等待回填的 ImageView 弱引用（不强留已回收的 View，
+     *  回填前再靠 tag 校验防错位）。 */
+    private val inFlight = ConcurrentHashMap<String, MutableList<WeakReference<ImageView>>>()
 
     private fun dir(context: Context): File =
         File(context.filesDir, "thumbs").apply { mkdirs() }
@@ -93,9 +96,10 @@ object ThumbCache {
         }
     }
 
-    /** 条目回收时调用：清 tag 防抽帧结果回填到已复用的 View。 */
+    /** 条目回收时调用：清 tag 防抽帧结果回填到已复用的 View，并取消在途 Coil 请求。 */
     fun unbind(view: ImageView) {
         view.tag = null
+        view.dispose()
     }
 
     private fun generate(view: ImageView, videoId: String, playUrl: String) {
@@ -104,9 +108,12 @@ object ThumbCache {
         if (!ThumbCachePolicy.shouldRetry(failures(context)[videoId], System.currentTimeMillis())) {
             return
         }
-        val waiters = inFlight.putIfAbsent(videoId, mutableListOf(view))
+        val waiters = inFlight.putIfAbsent(videoId, mutableListOf(WeakReference(view)))
         if (waiters != null) {
-            synchronized(waiters) { if (!waiters.contains(view)) waiters.add(view) }
+            synchronized(waiters) {
+                waiters.removeAll { it.get() == null }
+                if (waiters.none { it.get() === view }) waiters.add(WeakReference(view))
+            }
             return // 已有同 id 抽帧在跑，去重
         }
         val startedAt = System.currentTimeMillis()
@@ -138,9 +145,9 @@ object ThumbCache {
                 )
                 val file = cacheFile(context, videoId)
                 mainHandler.post {
-                    views.filter { it.tag == videoId }.forEach { target ->
-                        target.load(file) { crossfade(true) }
-                    }
+                    views.mapNotNull { it.get() }
+                        .filter { it.tag == videoId }
+                        .forEach { target -> target.load(file) { crossfade(true) } }
                 }
             }
         }
@@ -152,7 +159,7 @@ object ThumbCache {
         try {
             retriever.setDataSource(
                 playUrl,
-                mapOf("User-Agent" to "DysyncApp/2.6.0 (Android)")
+                mapOf("User-Agent" to AppUserAgent.of(context))
             )
             val bitmap = frameAt(retriever, 1_000_000L)
                 ?: frameAt(retriever, 0L)

@@ -7,7 +7,9 @@ import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
+import coil.dispose
 import coil.load
+import java.util.concurrent.ConcurrentHashMap
 import coil.transform.CircleCropTransformation
 import kotlin.math.abs
 
@@ -34,20 +36,40 @@ object AvatarImage {
     fun colorIndexOf(name: String): Int =
         abs(name.trim().hashCode()) % palette.size
 
+    /** 占位图缓存：按 首字+颜色 缓存 Bitmap，bind 不再每次新建（同首字同色共用一张）。 */
+    private val placeholderCache = ConcurrentHashMap<String, Bitmap>()
+    private const val PLACEHOLDER_CACHE_MAX = 256
+
     fun placeholder(view: ImageView, name: String): Drawable {
+        val initial = initialOf(name)
+        val colorIndex = colorIndexOf(name)
+        val bitmap = placeholderCache.getOrPut("$initial#$colorIndex") {
+            if (placeholderCache.size >= PLACEHOLDER_CACHE_MAX) placeholderCache.clear()
+            drawPlaceholder(initial, palette[colorIndex])
+        }
+        // Drawable 每次新建（绑当前 resources），Bitmap 共用缓存不回收
+        return BitmapDrawable(view.resources, bitmap)
+    }
+
+    private fun drawPlaceholder(initial: String, color: Int): Bitmap {
         val size = 144
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = palette[colorIndexOf(name)]
+        paint.color = color
         canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
         paint.color = Color.WHITE
         paint.textSize = size * 0.44f
         paint.textAlign = Paint.Align.CENTER
         val metrics = paint.fontMetrics
         val baseline = size / 2f - (metrics.ascent + metrics.descent) / 2f
-        canvas.drawText(initialOf(name), size / 2f, baseline, paint)
-        return BitmapDrawable(view.resources, bitmap)
+        canvas.drawText(initial, size / 2f, baseline, paint)
+        return bitmap
+    }
+
+    /** 条目回收时调用：取消在途头像请求，避免回填到已复用的 View。 */
+    fun unbind(view: ImageView) {
+        view.dispose()
     }
 
     /** 加载头像；[url] 为空或加载失败都显示首字占位。 */

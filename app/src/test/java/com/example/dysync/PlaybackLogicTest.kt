@@ -163,6 +163,19 @@ class PlaybackLogicTest {
     }
 
     @Test
+    fun keepScreenOnOnlyWhilePlayingOrBuffering() {
+        // 播放中 / 缓冲中（意图播放）-> 常亮
+        assertTrue(KeepScreenOnLogic.shouldKeep(true, false, true, false))
+        assertTrue(KeepScreenOnLogic.shouldKeep(false, true, true, false))
+        // 手动暂停 -> 清除
+        assertFalse(KeepScreenOnLogic.shouldKeep(false, false, false, true))
+        // 音频焦点被抢：意图仍播放但已抑制（非播放非缓冲）-> 清除
+        assertFalse(KeepScreenOnLogic.shouldKeep(false, false, true, false))
+        // 播完/未开始 -> 清除
+        assertFalse(KeepScreenOnLogic.shouldKeep(false, false, false, false))
+    }
+
+    @Test
     fun pendingRestoreClearedWhenTargetNotFound() {
         // 定位失败的是待恢复条目本身 -> 清，避免之后手动滑到意外 seek
         assertTrue(PendingRestoreLogic.shouldClearOnLocateFailure("v1", "v1"))

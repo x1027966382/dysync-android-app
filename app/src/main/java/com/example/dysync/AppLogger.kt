@@ -24,21 +24,28 @@ object LogCore {
     const val MAX_FILE_BYTES = 512 * 1024
     const val KEEP_TAIL_BYTES = 256 * 1024
 
+    // 密钥类键名变体：下划线/连字符/驼峰写法都要盖住（accessToken、api-key 等）
+    private const val SECRET_KEYS =
+        "password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|" +
+            "api[-_]?key|apikey|secret|client[-_]?secret|cookie|session[-_]?id"
     private val bearerRegex = Regex("""(?i)(Bearer\s+)[A-Za-z0-9\-._~+/=]+""")
     private val authHeaderRegex = Regex("""(?i)(Authorization\s*[:=]\s*)\S+""")
+    // Cookie 头整行都是凭据（多对 k=v 以 ; 分隔），冒号形式整段盖掉
+    private val cookieHeaderRegex = Regex("""(?i)\b(set-cookie|cookie)(\s*:\s*)[^\r\n]+""")
     private val jsonSecretRegex =
-        Regex("""(?i)("(?:password|token|access_token|refresh_token)"\s*:\s*")[^"]*(")""")
+        Regex("""(?i)("(?:$SECRET_KEYS)"\s*:\s*")[^"]*(")""")
     private val kvSecretRegex =
-        Regex("""(?i)\b(password|token|access_token|refresh_token)=[^\s&,;]+""")
+        Regex("""(?i)\b($SECRET_KEYS)(\s*[:=]\s*)[^\s&,;]+""")
     private val jwtRegex = Regex("""eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+""")
 
-    /** 脱敏：密码、token、Authorization、JWT 一律不落日志。 */
+    /** 脱敏：密码、token、api_key、cookie、Authorization、JWT 一律不落日志。 */
     fun redact(message: String): String {
         var out = message
         out = bearerRegex.replace(out) { "${it.groupValues[1]}***" }
         out = authHeaderRegex.replace(out) { "${it.groupValues[1]}***" }
+        out = cookieHeaderRegex.replace(out) { "${it.groupValues[1]}${it.groupValues[2]}***" }
         out = jsonSecretRegex.replace(out) { "${it.groupValues[1]}***${it.groupValues[2]}" }
-        out = kvSecretRegex.replace(out) { "${it.groupValues[1]}=***" }
+        out = kvSecretRegex.replace(out) { "${it.groupValues[1]}${it.groupValues[2]}***" }
         out = jwtRegex.replace(out, "***jwt***")
         return out
     }
@@ -49,6 +56,25 @@ object LogCore {
 
     fun formatEntry(timestamp: String, level: String, tag: String, message: String): String =
         "$timestamp $level/$tag: ${redact(message)}"
+
+    /** 剪贴板文本上限（字符）：Binder 事务约 1MB，UTF-16 编码下留足余量。 */
+    const val MAX_CLIPBOARD_CHARS = 100_000
+
+    /**
+     * 复制日志超限截尾：保留头部（环境信息）+ 尾部（最新日志），中间标注省略，
+     * 避免 setPrimaryClip 抛 TransactionTooLargeException。纯逻辑，可测。
+     */
+    fun truncateForClipboard(text: String, maxChars: Int = MAX_CLIPBOARD_CHARS): String {
+        if (text.length <= maxChars) return text
+        val marker = "\n……（日志过长，中间已省略，完整日志请用分享附件）……\n"
+        val headChars = minOf(2_000, maxChars / 4)
+        val tailChars = (maxChars - headChars - marker.length).coerceAtLeast(0)
+        // 尾部对齐到行首，避免半行
+        var tail = text.takeLast(tailChars)
+        val firstNewline = tail.indexOf('\n')
+        if (firstNewline in 0 until tail.length - 1) tail = tail.substring(firstNewline + 1)
+        return text.take(headChars) + marker + tail
+    }
 
     /** 超过上限时保留尾部，并对齐到行首，避免半行。 */
     fun tailForRotation(content: String, keepBytes: Int = KEEP_TAIL_BYTES): String {
@@ -236,11 +262,16 @@ object DebugLogExport {
 
     fun fullReport(context: Context): String = header(context) + "\n" + AppLogger.dump()
 
-    fun copyToClipboard(context: Context) {
+    /** 复制日志到剪贴板；超限自动截尾，失败返回 false 由调用方提示（不崩）。 */
+    fun copyToClipboard(context: Context): Boolean = runCatching {
         val clipboard =
             context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("DysyncApp 调试日志", fullReport(context)))
-    }
+        val text = LogCore.truncateForClipboard(fullReport(context))
+        clipboard.setPrimaryClip(ClipData.newPlainText("DysyncApp 调试日志", text))
+        true
+    }.onFailure { e ->
+        AppLogger.e("DebugLog", "复制日志失败: ${e.message}", e)
+    }.getOrDefault(false)
 
     fun share(context: Context) {
         // 日志全文可达数百 KB，直接塞 EXTRA_TEXT 会超 Binder 事务上限抛

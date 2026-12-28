@@ -170,8 +170,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
         }
 
         findPreference<Preference>("pref_debug_copy")?.setOnPreferenceClickListener {
-            DebugLogExport.copyToClipboard(requireContext())
-            toast("日志已复制，可直接粘贴发送")
+            val ok = DebugLogExport.copyToClipboard(requireContext())
+            toast(if (ok) "日志已复制，可直接粘贴发送" else "复制失败，可改用分享日志")
             true
         }
 
@@ -203,6 +203,30 @@ class SettingsFragment : PreferenceFragmentCompat() {
             true
         }
 
+        findPreference<Preference>("pref_check_update")?.setOnPreferenceClickListener { pref ->
+            val act = activity ?: return@setOnPreferenceClickListener true
+            val oldSummary = pref.summary
+            pref.summary = "正在检查…"
+            pref.isEnabled = false
+            ioExecutor.execute {
+                val outcome = UpdateChecker.check(act.applicationContext)
+                act.runOnUiThread {
+                    pref.summary = oldSummary
+                    pref.isEnabled = true
+                    if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                    when (outcome) {
+                        is UpdateChecker.Outcome.UpdateAvailable ->
+                            UpdateUi.showUpdateDialog(act, outcome.release)
+                        is UpdateChecker.Outcome.Latest ->
+                            toast("已是最新版本 ${outcome.release.displayVersion}")
+                        is UpdateChecker.Outcome.Failed ->
+                            toast("检查更新失败：${outcome.reason}，稍后重试")
+                    }
+                }
+            }
+            true
+        }
+
         findPreference<Preference>("pref_version")?.summary = runCatching {
             val ctx = requireContext()
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
@@ -219,12 +243,14 @@ class SettingsFragment : PreferenceFragmentCompat() {
         val config = ProxyUtils.getProxyConfig(ctx)
         pref.summary = "正在测试 ${config.targetUrl} …"
         ioExecutor.execute {
-            // bridge 根路径回 404，先探 /api/health 识别，识别到就报 bridge 与视频总数；
-            // 不是 bridge（直连抖小云 health 回网页/404）再走原有根路径检查。
-            val bridgeTotal = probeBridgeHealth(config)
-            val result = if (bridgeTotal != null) {
+            // bridge 根路径回 404，先探 /api/health 识别；瘦身响应只回 status+version，
+            // 视频总量有才展示、没有也算 bridge。不是 bridge（直连抖小云 health
+            // 回网页/404）再走原有根路径检查。
+            val bridgeProbe = probeBridgeHealth(config)
+            val result = if (bridgeProbe != null) {
                 SessionStore.setServerMode(ctx, config.targetUrl, ServerMode.BRIDGE)
-                "连接成功（dysync-bridge 中间层，视频 $bridgeTotal 条）" +
+                "连接成功（dysync-bridge 中间层" +
+                    (bridgeProbe.totalVideos?.let { "，视频 $it 条" } ?: "") + "）" +
                     if (config.isUsable) "（经代理 ${config.host}:${config.port}）" else ""
             } else try {
                 val conn = openConnection(config, config.targetUrl)
@@ -238,7 +264,7 @@ class SettingsFragment : PreferenceFragmentCompat() {
             AppLogger.i("Settings", "测试连接 ${config.targetUrl} -> $result")
             activity?.runOnUiThread {
                 pref.summary = result
-                if (bridgeTotal != null) {
+                if (bridgeProbe != null) {
                     findPreference<Preference>("pref_server_mode")?.summary =
                         "${ServerMode.BRIDGE.label}（${config.targetUrl}）"
                 }
@@ -247,17 +273,22 @@ class SettingsFragment : PreferenceFragmentCompat() {
         }
     }
 
-    /** 探活 bridge /api/health，成功返回视频总数；非 bridge/连不上都返回 null 走直连检查。 */
-    private fun probeBridgeHealth(config: ProxyUtils.ProxyConfig): Long? = try {
+    private data class BridgeProbe(val totalVideos: Long?)
+
+    /** 探活 bridge /api/health：是 bridge 返回探活结果（总量可缺失）；
+     *  非 bridge/连不上返回 null 走直连检查。 */
+    private fun probeBridgeHealth(config: ProxyUtils.ProxyConfig): BridgeProbe? = try {
         val conn = openConnection(config, "${config.targetUrl}/api/health")
         conn.connectTimeout = 3000
         conn.readTimeout = 3000
-        val total = if (conn.responseCode == 200) {
+        val probe = if (conn.responseCode == 200) {
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            ApiParser.bridgeHealthTotalVideos(body)
+            if (ApiParser.isBridgeHealth(body)) {
+                BridgeProbe(ApiParser.bridgeHealthTotalVideos(body))
+            } else null
         } else null
         conn.disconnect()
-        total
+        probe
     } catch (e: Exception) {
         null
     }
