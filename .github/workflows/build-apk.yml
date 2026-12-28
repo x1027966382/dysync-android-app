@@ -25,13 +25,13 @@ jobs:
         run: |
           set -euo pipefail
           VERSION_CODE=$(sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)
-          VERSION_NAME=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)
-          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+          VERSION=$(sed -nE 's/.*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION" ]; then
             echo "::error::versionCode/versionName not found in app/build.gradle.kts"
             exit 1
           fi
-          if ! echo "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
-            echo "::error::versionName '$VERSION_NAME' is not a valid semver-like version"
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::versionName '$VERSION' is not a valid semver-like version"
             exit 1
           fi
           PREV_CODE=$(git show HEAD~1:app/build.gradle.kts 2>/dev/null | sed -nE 's/.*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' | head -n1 || true)
@@ -39,9 +39,11 @@ jobs:
             echo "::error::versionCode $VERSION_CODE is lower than previous commit's $PREV_CODE"
             exit 1
           fi
-          echo "Version gate passed: versionName=$VERSION_NAME versionCode=$VERSION_CODE"
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          TAG="v${VERSION}-build${GITHUB_RUN_NUMBER}"
+          echo "Version gate passed: versionName=$VERSION versionCode=$VERSION_CODE tag=$TAG"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
@@ -63,50 +65,54 @@ jobs:
           mv gradle-9.3.1 /opt/gradle-9.3.1
           ln -sf /opt/gradle-9.3.1/bin/gradle /usr/local/bin/gradle
 
-      - name: Decode signing keystore from secrets
+      - name: Prepare Signing Keystore
         env:
           CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           missing=""
           [ -z "$CI_KEYSTORE_BASE64" ] && missing="$missing CI_KEYSTORE_BASE64"
-          [ -z "$KEYSTORE_PASSWORD" ] && missing="$missing KEYSTORE_PASSWORD"
-          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
-          [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
+          [ -z "$CI_KEYSTORE_PASSWORD" ] && missing="$missing CI_KEYSTORE_PASSWORD"
+          [ -z "$CI_KEY_PASSWORD" ] && missing="$missing CI_KEY_PASSWORD"
           if [ -n "$missing" ]; then
             echo "::error::Missing required signing secret(s):$missing"
             exit 1
           fi
-          echo "$CI_KEYSTORE_BASE64" | base64 -d > ci-keystore.p12
-          echo "keystore ready ($(stat -c%s ci-keystore.p12) bytes)"
+          echo "$CI_KEYSTORE_BASE64" | base64 -d > ci-release.keystore
+          echo "keystore ready ($(stat -c%s ci-release.keystore) bytes)"
+
+      - name: Unit tests
+        env:
+          CI_KEYSTORE_PATH: ci-release.keystore
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
+        run: gradle testDebugUnitTest --stacktrace --no-daemon
 
       - name: Build release APK
         env:
-          KEYSTORE_PATH: ci-keystore.p12
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+          CI_KEYSTORE_PATH: ci-release.keystore
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
+        run: gradle assembleRelease --stacktrace --no-daemon
 
       - name: Verify signing certificate fingerprint
         env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
           APKSIGNER=/usr/local/lib/android/sdk/build-tools/37.0.0/apksigner
           "$APKSIGNER" verify --verbose "$APK"
           APK_FP=$("$APKSIGNER" verify --print-certs "$APK" | sed -nE 's/.*certificate SHA-256 digest: ([0-9a-fA-F]+).*/\1/p' | head -n1 | tr '[:upper:]' '[:lower:]')
-          KS_FP=$(keytool -list -v -keystore ci-keystore.p12 -storetype PKCS12 -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" | sed -nE 's/.*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          KS_FP=$(keytool -list -v -keystore ci-release.keystore -alias dysync -storepass "$CI_KEYSTORE_PASSWORD" | sed -nE 's/.*SHA256:[[:space:]]*([0-9A-Fa-f:]+).*/\1/p' | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
           if [ -z "$APK_FP" ] || [ -z "$KS_FP" ]; then
             echo "::error::Could not read signing certificate fingerprint (apk='$APK_FP' keystore='$KS_FP')"
             exit 1
           fi
           echo "APK signing cert SHA-256: $APK_FP"
+          echo "SIGNING_CERT_SHA256=$APK_FP" >> "$GITHUB_ENV"
           if [ "$APK_FP" != "$KS_FP" ]; then
             echo "::error::APK signing certificate fingerprint does not match keystore certificate"
             exit 1
@@ -116,19 +122,23 @@ jobs:
         run: |
           set -euo pipefail
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-          cp "$SRC" "app/build/outputs/apk/release/dysync-${VERSION_NAME}.apk"
+          cp "$SRC" "app/build/outputs/apk/release/DysyncApp-${TAG}.apk"
           ls -la app/build/outputs/apk/release/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: dysync-apk
-          path: app/build/outputs/apk/release/dysync-${{ env.VERSION_NAME }}.apk
+          path: app/build/outputs/apk/release/DysyncApp-${{ env.TAG }}.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.VERSION_NAME }}
-          name: v${{ env.VERSION_NAME }}
-          files: app/build/outputs/apk/release/dysync-${{ env.VERSION_NAME }}.apk
+          tag_name: ${{ env.TAG }}
+          name: DysyncApp ${{ env.TAG }}
+          body: |
+            自动构建 DysyncApp ${{ env.TAG }}（versionName=${{ env.VERSION }}，versionCode=${{ env.VERSION_CODE }}）
+
+            签名证书 SHA-256：${{ env.SIGNING_CERT_SHA256 }}
+          files: app/build/outputs/apk/release/DysyncApp-${{ env.TAG }}.apk
           fail_on_unmatched_files: true
