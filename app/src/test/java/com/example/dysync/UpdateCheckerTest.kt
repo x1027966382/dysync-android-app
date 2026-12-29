@@ -120,4 +120,54 @@ class UpdateCheckerTest {
         assertNull(UpdateChecker.parseLatestRedirect(null))
         assertNull(UpdateChecker.parseLatestRedirect("https://github.com/login"))
     }
+
+    @Test
+    fun parseLatestRedirectFromMirrorHost() {
+        // 镜像转发 latest 页时 Location 可能落在镜像域名下，tag 照样解析，
+        // APK 直链仍构造官方地址，不信任镜像给的下载地址
+        val release = UpdateChecker.parseLatestRedirect(
+            "https://gh-proxy.com/https://github.com/x1027966382/" +
+                "dysync-android-app/releases/tag/v2.7.17-build87"
+        )!!
+        assertEquals("2.7.17", release.version)
+        assertTrue(release.apkUrl!!.startsWith("https://github.com/"))
+    }
+
+    @Test
+    fun routeLabelsProxyThenDirect() {
+        assertEquals(listOf("代理", "直连"), UpdateChecker.routeLabels(true))
+        assertEquals(listOf("直连"), UpdateChecker.routeLabels(false))
+    }
+
+    @Test
+    fun mirrorCheckUrlsApiThenPage() {
+        val urls = UpdateChecker.mirrorCheckUrls("https://gh-proxy.com/")
+        assertEquals(
+            "https://gh-proxy.com/https://api.github.com/repos/" +
+                "x1027966382/dysync-android-app/releases/latest",
+            urls[0]
+        )
+        assertEquals(
+            "https://gh-proxy.com/https://github.com/" +
+                "x1027966382/dysync-android-app/releases/latest",
+            urls[1]
+        )
+    }
+
+    @Test
+    fun failureReasonNamesRateLimit() {
+        assertTrue(
+            UpdateChecker.failureReason(
+                listOf("API HTTP 403", "重定向 HTTP 403", "镜像未连通")
+            ).contains("限流")
+        )
+        assertTrue(
+            UpdateChecker.failureReason(listOf("API HTTP 429")).contains("限流")
+        )
+        assertEquals("网络不可用", UpdateChecker.failureReason(emptyList()))
+        assertEquals(
+            "API 网络不可用；镜像未连通",
+            UpdateChecker.failureReason(listOf("API 网络不可用", "镜像未连通"))
+        )
+    }
 }

@@ -13,16 +13,21 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.preference.PreferenceManager
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 应用内更新：查 GitHub Releases latest（API 优先、403 限流走网页重定向兜底，
- * 与 MuMusic/PulsePlayer 同一做法），有新版时自动测速选择最快的加速下载线路。
+ * 应用内更新：查 GitHub Releases latest（API 优先；未认证 API 限流
+ * 60 次/小时/IP，共享出口下常回 403，单条重定向兜底同出口也可能不通，
+ * 故兜底走多路：代理/直连双出口 × 网页重定向 HEAD/GET，再并行问加速
+ * 镜像），有新版时自动测速选择最快的加速下载线路。
  *
  * 加速线路 = 公开 GitHub 代理镜像前缀 + 官方直连，并行发 Range 探活请求
  * 按响应耗时排序，下载从最快一条开始、失败自动换下一条。镜像只是转发
@@ -105,6 +110,28 @@ object UpdateChecker {
         if (!autoEnabled) return false
         if (lastCheckAt <= 0L) return true
         return now - lastCheckAt >= SILENT_INTERVAL_MS
+    }
+
+    /**
+     * 检查更新的出口顺序：配了代理先走代理、再直连兜底——API 限流按
+     * 出口 IP 计，代理出口被限流时直连可能是另一个 IP，反之亦然。
+     * 没配代理时共享客户端本身就是直连，只查一遍不重复。
+     */
+    fun routeLabels(proxyUsable: Boolean): List<String> =
+        if (proxyUsable) listOf("代理", "直连") else listOf("直连")
+
+    /** 镜像查最新版的两个地址：API（有说明/资产链接）与 latest 页重定向 */
+    fun mirrorCheckUrls(prefix: String): List<String> =
+        listOf(prefix + LATEST_API, prefix + LATEST_PAGE)
+
+    /** 全线路失败时给用户的一句话：限流要说清是限流，不是笼统的 403 */
+    fun failureReason(reasons: List<String>): String {
+        val limited = reasons.any { "403" in it || "429" in it }
+        return when {
+            limited -> "GitHub 限流（403/429），兜底线路也未连通"
+            reasons.isEmpty() -> "网络不可用"
+            else -> reasons.distinct().joinToString("；")
+        }
     }
 
     /**
@@ -204,38 +231,74 @@ object UpdateChecker {
     }.getOrNull().orEmpty()
 
     /**
-     * 同步检查更新。先 API（有更新说明和真实资产链接），任何失败
-     * （403 限流/解析不了/网络异常）再兜底网页重定向解析 tag。
-     * 走共享 OkHttpClient，尊重设置里的代理配置。
+     * 同步检查更新，多路兜底任一成功即返回：
+     * 每个出口（代理/直连）依次试 API（有更新说明和真实资产链接）、
+     * 网页重定向 HEAD、重定向 GET（个别代理拦 HEAD）；全失败再并行
+     * 问加速镜像。单条请求限时 10 秒，避免多路串行等太久。
      */
     fun check(context: Context): Outcome {
         val current = currentVersion(context)
-        val client = ApiClient.buildClient(context)
-        val apiFailure = try {
-            val request = Request.Builder()
-                .url(LATEST_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", AppUserAgent.of(context))
-                .build()
-            client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    AppLogger.i("Update", "检查更新 API 失败 HTTP ${resp.code}，走重定向兜底")
-                    "服务器返回 ${resp.code}"
-                } else {
-                    val release = parseReleaseJson(resp.body?.string().orEmpty())
-                    if (release == null) {
-                        AppLogger.i("Update", "检查更新 API 响应解析不了，走重定向兜底")
-                        "响应解析失败"
-                    } else {
-                        return outcomeOf(release, current)
-                    }
-                }
+        val reasons = mutableListOf<String>()
+        for ((label, client) in clients(context)) {
+            checkViaApi(context, client, label, reasons)?.let {
+                return outcomeOf(it, current)
             }
-        } catch (t: Throwable) {
-            AppLogger.i("Update", "检查更新 API 失败：${t.javaClass.simpleName} ${t.message ?: ""}，走重定向兜底")
-            "网络不可用"
+            checkViaRedirect(context, client, label, head = true, reasons)?.let {
+                return outcomeOf(it, current)
+            }
+            checkViaRedirect(context, client, label, head = false, reasons)?.let {
+                return outcomeOf(it, current)
+            }
         }
-        return checkViaRedirect(context, current) ?: Outcome.Failed(apiFailure)
+        checkViaMirrors(context, reasons)?.let { return outcomeOf(it, current) }
+        AppLogger.i("Update", "检查更新全线路失败：${reasons.joinToString("；")}")
+        return Outcome.Failed(failureReason(reasons))
+    }
+
+    /** 出口客户端：共享客户端尊重代理配置；直连兜底显式绕开代理换出口 IP */
+    private fun clients(context: Context): List<Pair<String, OkHttpClient>> {
+        val shared = ApiClient.buildClient(context)
+        val proxyUsable = ProxyUtils.getProxyConfig(context).isUsable
+        return routeLabels(proxyUsable).map { label ->
+            val base = if (label == "直连" && proxyUsable) {
+                shared.newBuilder().proxy(Proxy.NO_PROXY)
+            } else {
+                shared.newBuilder()
+            }
+            label to base.callTimeout(10, TimeUnit.SECONDS).build()
+        }
+    }
+
+    private fun checkViaApi(
+        context: Context,
+        client: OkHttpClient,
+        label: String,
+        reasons: MutableList<String>,
+    ): ReleaseInfo? = try {
+        val request = Request.Builder()
+            .url(LATEST_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", AppUserAgent.of(context))
+            .build()
+        client.newCall(request).execute().use { resp ->
+            val release = if (resp.isSuccessful) {
+                parseReleaseJson(resp.body?.string().orEmpty())
+            } else {
+                null
+            }
+            if (release == null) {
+                AppLogger.i("Update", "检查更新 API($label) 失败 HTTP ${resp.code}")
+                reasons += "API HTTP ${resp.code}"
+            }
+            release
+        }
+    } catch (t: Throwable) {
+        AppLogger.i(
+            "Update",
+            "检查更新 API($label) 失败：${t.javaClass.simpleName} ${t.message ?: ""}"
+        )
+        reasons += "API 网络不可用"
+        null
     }
 
     private fun outcomeOf(release: ReleaseInfo, current: String): Outcome {
@@ -247,28 +310,112 @@ object UpdateChecker {
         }
     }
 
-    private fun checkViaRedirect(context: Context, current: String): Outcome? = try {
-        val client = ApiClient.buildClient(context).newBuilder()
+    /** 网页重定向兜底：不跟随跳转，从 Location 解析 tag */
+    private fun checkViaRedirect(
+        context: Context,
+        client: OkHttpClient,
+        label: String,
+        head: Boolean,
+        reasons: MutableList<String>,
+    ): ReleaseInfo? = try {
+        val noFollow = client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
-        val request = Request.Builder()
+        val builder = Request.Builder()
             .url(LATEST_PAGE)
-            .head()
             .header("User-Agent", AppUserAgent.of(context))
-            .build()
-        client.newCall(request).execute().use { resp ->
+        if (head) builder.head()
+        noFollow.newCall(builder.build()).execute().use { resp ->
             val release = parseLatestRedirect(resp.header("Location"))
             if (release == null) {
-                AppLogger.i("Update", "检查更新重定向兜底失败 HTTP ${resp.code}")
-                null
+                AppLogger.i(
+                    "Update",
+                    "检查更新重定向($label/${if (head) "HEAD" else "GET"}) 失败 HTTP ${resp.code}"
+                )
+                reasons += "重定向 HTTP ${resp.code}"
             } else {
-                AppLogger.i("Update", "检查更新重定向兜底成功：${release.displayVersion}")
-                outcomeOf(release, current)
+                AppLogger.i("Update", "检查更新重定向($label) 成功：${release.displayVersion}")
+            }
+            release
+        }
+    } catch (t: Throwable) {
+        AppLogger.i(
+            "Update",
+            "检查更新重定向($label/${if (head) "HEAD" else "GET"}) 失败：" +
+                "${t.javaClass.simpleName} ${t.message ?: ""}"
+        )
+        reasons += "重定向网络不可用"
+        null
+    }
+
+    /**
+     * 最后一路：并行问加速镜像的 API/latest 页，任一答出 tag 即用。
+     * 镜像只是转发，版本信息最终仍落到官方直链 + 固定签名校验，
+     * 镜像谎报新版也装不上异签名包。单镜像限时 6 秒、总等 10 秒。
+     */
+    private fun checkViaMirrors(
+        context: Context,
+        reasons: MutableList<String>,
+    ): ReleaseInfo? {
+        val client = ApiClient.buildClient(context).newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+        val found = AtomicReference<ReleaseInfo?>(null)
+        val latch = CountDownLatch(MIRROR_PREFIXES.size)
+        val pool = Executors.newFixedThreadPool(MIRROR_PREFIXES.size) { r ->
+            Thread(r, "dysync-update-mirror").apply { isDaemon = true }
+        }
+        for (prefix in MIRROR_PREFIXES) {
+            pool.execute {
+                try {
+                    if (found.get() == null) {
+                        val (apiUrl, pageUrl) = mirrorCheckUrls(prefix)
+                        val release = mirrorRelease(context, client, apiUrl, json = true)
+                            ?: mirrorRelease(context, client, pageUrl, json = false)
+                        if (release != null) {
+                            AppLogger.i(
+                                "Update",
+                                "检查更新镜像(${prefix}) 成功：${release.displayVersion}"
+                            )
+                            found.compareAndSet(null, release)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    // 单镜像失败不影响其他镜像，日志汇总在全失败时打
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }
+        latch.await(10, TimeUnit.SECONDS)
+        pool.shutdownNow()
+        return found.get().also {
+            if (it == null) reasons += "镜像未连通"
+        }
+    }
+
+    private fun mirrorRelease(
+        context: Context,
+        client: OkHttpClient,
+        url: String,
+        json: Boolean,
+    ): ReleaseInfo? = try {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", AppUserAgent.of(context))
+        if (!json) builder.head()
+        client.newCall(builder.build()).execute().use { resp ->
+            when {
+                json && resp.isSuccessful ->
+                    parseReleaseJson(resp.body?.string().orEmpty())
+                !json -> parseLatestRedirect(resp.header("Location"))
+                else -> null
             }
         }
     } catch (t: Throwable) {
-        AppLogger.i("Update", "检查更新重定向兜底失败：${t.javaClass.simpleName} ${t.message ?: ""}")
         null
     }
 
@@ -470,6 +617,9 @@ object UpdateUi {
     private const val PREF_AUTO_CHECK = "auto_update_check"
     private const val PREF_LAST_CHECK = "update_last_check_at"
 
+    /** 本进程已发起过静默检查：失败不记账时靠它防页面重建反复联网 */
+    private val silentStarted = AtomicBoolean(false)
+
     /**
      * 启动静默检查：开关开且距上次满一天才联网，有新版才弹窗，
      * 已是最新/失败都不打扰。须在主线程调用，检查本身走后台线程。
@@ -479,9 +629,14 @@ object UpdateUi {
         val auto = prefs.getBoolean(PREF_AUTO_CHECK, true)
         val last = prefs.getLong(PREF_LAST_CHECK, 0L)
         if (!UpdateChecker.shouldSilentCheck(auto, last, System.currentTimeMillis())) return
+        if (!silentStarted.compareAndSet(false, true)) return
         ApiClient.executor.execute {
             val outcome = UpdateChecker.check(activity.applicationContext)
-            prefs.edit().putLong(PREF_LAST_CHECK, System.currentTimeMillis()).apply()
+            // 失败（如 API 限流）不记账：限流约一小时恢复，下次冷启动
+            // 就能再查，而不是被每天一次的门禁压满 24 小时
+            if (outcome !is UpdateChecker.Outcome.Failed) {
+                prefs.edit().putLong(PREF_LAST_CHECK, System.currentTimeMillis()).apply()
+            }
             if (outcome is UpdateChecker.Outcome.UpdateAvailable) {
                 activity.runOnUiThread {
                     if (!activity.isFinishing && !activity.isDestroyed) {

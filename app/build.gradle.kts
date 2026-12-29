@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.dysync"
         minSdk = 24
         targetSdk = 37
-        versionCode = 30
-        versionName = "2.7.16"
+        versionCode = 31
+        versionName = "2.7.17"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
