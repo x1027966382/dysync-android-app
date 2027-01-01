@@ -11,15 +11,15 @@ object SessionStore {
 
     fun baseUrl(context: Context): String {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        return ProxyUtils.normalizeTargetUrl(
-            prefs.getString(KEY_TARGET_URL, ProxyUtils.DEFAULT_TARGET_URL)
-                ?: ProxyUtils.DEFAULT_TARGET_URL
+        return ServerAddressUtils.normalizeTargetUrl(
+            prefs.getString(KEY_TARGET_URL, ServerAddressUtils.DEFAULT_TARGET_URL)
+                ?: ServerAddressUtils.DEFAULT_TARGET_URL
         )
     }
 
     fun saveBaseUrl(context: Context, url: String) {
         PreferenceManager.getDefaultSharedPreferences(context).edit()
-            .putString(KEY_TARGET_URL, ProxyUtils.normalizeTargetUrl(url)).apply()
+            .putString(KEY_TARGET_URL, ServerAddressUtils.normalizeTargetUrl(url)).apply()
     }
 
     fun token(context: Context): String? {

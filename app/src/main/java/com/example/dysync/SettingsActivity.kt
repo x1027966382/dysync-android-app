@@ -7,13 +7,14 @@ import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
 import androidx.preference.EditTextPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
-import androidx.preference.SwitchPreferenceCompat
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Executors
 
@@ -40,50 +41,35 @@ class SettingsActivity : AppCompatActivity() {
 class SettingsFragment : PreferenceFragmentCompat() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var pendingTestPref: Preference? = null
+    private val localPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val pref = pendingTestPref
+            pendingTestPref = null
+            AppLogger.i("Settings", "局域网权限申请结果 granted=$granted")
+            if (pref != null) {
+                if (granted) testConnection(pref)
+                else {
+                    pref.summary = "未允许「附近设备」权限，局域网地址会被系统拦掉（表现为连接超时）"
+                    toast(pref.summary.toString())
+                }
+            }
+        }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.preferences, rootKey)
 
-        val proxyEnabledPref = findPreference<SwitchPreferenceCompat>("proxy_enabled")
-        val proxyHostPref = findPreference<EditTextPreference>("proxy_host")
-        val proxyPortPref = findPreference<EditTextPreference>("proxy_port")
         val targetUrlPref = findPreference<EditTextPreference>("target_url")
-
-        fun syncProxyEnabled(enabled: Boolean) {
-            proxyHostPref?.isEnabled = enabled
-            proxyPortPref?.isEnabled = enabled
-        }
-        syncProxyEnabled(proxyEnabledPref?.isChecked == true)
-        proxyEnabledPref?.setOnPreferenceChangeListener { _, newValue ->
-            syncProxyEnabled(newValue as Boolean)
-            AppLogger.i("Settings", "代理开关 -> $newValue")
-            true
-        }
 
         targetUrlPref?.setOnPreferenceChangeListener { _, newValue ->
             val url = newValue.toString().trim()
             val valid = (url.startsWith("http://") || url.startsWith("https://")) &&
-                ProxyUtils.dysyncUriToHttp(url) != null
+                ServerAddressUtils.dysyncUriToHttp(url) != null
             if (!valid) {
                 toast("目标地址不合法，需以 http:// 或 https:// 开头且包含主机名")
             } else {
                 AppLogger.i("Settings", "服务器地址 -> $url")
             }
-            valid
-        }
-
-        proxyHostPref?.setOnPreferenceChangeListener { _, newValue ->
-            val valid = ProxyUtils.isValidHost(newValue.toString())
-            if (!valid) toast("代理主机不合法，只填 IP 或域名，不要带协议和端口")
-            else AppLogger.i("Settings", "代理主机 -> $newValue")
-            valid
-        }
-
-        proxyPortPref?.setOnPreferenceChangeListener { _, newValue ->
-            val port = newValue.toString().trim().toIntOrNull()
-            val valid = port != null && ProxyUtils.isValidPort(port)
-            if (!valid) toast("代理端口必须是 1–65535 的数字")
-            else AppLogger.i("Settings", "代理端口 -> $port")
             valid
         }
 
@@ -240,33 +226,38 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     private fun testConnection(pref: Preference) {
         val ctx = context ?: return
-        val config = ProxyUtils.getProxyConfig(ctx)
-        pref.summary = "正在测试 ${config.targetUrl} …"
+        val targetUrl = SessionStore.baseUrl(ctx)
+        // Android 17 局域网权限未授予时连接会被系统拦成超时，先申请再测
+        if (LocalNetworkPermission.needsRequest(ctx, targetUrl)) {
+            pendingTestPref = pref
+            pref.summary = "需要允许「附近设备」权限才能连局域网服务器…"
+            localPermissionLauncher.launch(LocalNetworkPermission.PERMISSION)
+            return
+        }
+        pref.summary = "正在测试 $targetUrl …"
         ioExecutor.execute {
             // bridge 根路径回 404，先探 /api/health 识别；瘦身响应只回 status+version，
             // 视频总量有才展示、没有也算 bridge。不是 bridge（直连抖小云 health
             // 回网页/404）再走原有根路径检查。
-            val bridgeProbe = probeBridgeHealth(config)
+            val bridgeProbe = probeBridgeHealth(targetUrl)
             val result = if (bridgeProbe != null) {
-                SessionStore.setServerMode(ctx, config.targetUrl, ServerMode.BRIDGE)
+                SessionStore.setServerMode(ctx, targetUrl, ServerMode.BRIDGE)
                 "连接成功（dysync-bridge 中间层" +
-                    (bridgeProbe.totalVideos?.let { "，视频 $it 条" } ?: "") + "）" +
-                    if (config.isUsable) "（经代理 ${config.host}:${config.port}）" else ""
+                    (bridgeProbe.totalVideos?.let { "，视频 $it 条" } ?: "") + "，直连）"
             } else try {
-                val conn = openConnection(config, config.targetUrl)
+                val conn = openConnection(targetUrl)
                 val code = conn.responseCode
                 conn.disconnect()
-                "连接成功，HTTP $code" +
-                    if (config.isUsable) "（经代理 ${config.host}:${config.port}）" else "（直连）"
+                "连接成功，HTTP $code（直连）"
             } catch (e: Exception) {
                 "连接失败：${e.message ?: e.javaClass.simpleName}"
             }
-            AppLogger.i("Settings", "测试连接 ${config.targetUrl} -> $result")
+            AppLogger.i("Settings", "测试连接 $targetUrl -> $result")
             activity?.runOnUiThread {
                 pref.summary = result
                 if (bridgeProbe != null) {
                     findPreference<Preference>("pref_server_mode")?.summary =
-                        "${ServerMode.BRIDGE.label}（${config.targetUrl}）"
+                        "${ServerMode.BRIDGE.label}（$targetUrl）"
                 }
                 toast(result)
             }
@@ -277,8 +268,8 @@ class SettingsFragment : PreferenceFragmentCompat() {
 
     /** 探活 bridge /api/health：是 bridge 返回探活结果（总量可缺失）；
      *  非 bridge/连不上返回 null 走直连检查。 */
-    private fun probeBridgeHealth(config: ProxyUtils.ProxyConfig): BridgeProbe? = try {
-        val conn = openConnection(config, "${config.targetUrl}/api/health")
+    private fun probeBridgeHealth(targetUrl: String): BridgeProbe? = try {
+        val conn = openConnection("$targetUrl/api/health")
         conn.connectTimeout = 3000
         conn.readTimeout = 3000
         val probe = if (conn.responseCode == 200) {
@@ -293,16 +284,10 @@ class SettingsFragment : PreferenceFragmentCompat() {
         null
     }
 
-    private fun openConnection(
-        config: ProxyUtils.ProxyConfig,
-        url: String
-    ): HttpURLConnection {
-        val proxy = ProxyUtils.createProxy(config)
-        val conn = (if (proxy != null) {
-            URL(url).openConnection(proxy)
-        } else {
-            URL(url).openConnection()
-        }) as HttpURLConnection
+    private fun openConnection(url: String): HttpURLConnection {
+        // 显式直连：不带 Proxy 参数的 openConnection 会走系统 ProxySelector，
+        // 系统/Wi-Fi 里残留的代理会让测试连接莫名连到代理端口。
+        val conn = URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection
         conn.connectTimeout = 5000
         conn.readTimeout = 5000
         conn.instanceFollowRedirects = false

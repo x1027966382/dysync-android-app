@@ -5,6 +5,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 17 起 targetSdk 37 连局域网 NAS 必须有此运行时权限，
+         未授予时系统直接拦连接，表现为 TCP 超时（域名走公网则正常） -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- 应用内更新下载后拉起系统安装器覆盖安装 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 网页请求相机/麦克风时才运行时申请，见 WebActivity.onPermissionRequest -->

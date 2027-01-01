@@ -2,7 +2,7 @@
 
 面向 Android 的抖小云原生客户端，基于 Kotlin、Media3 ExoPlayer 与 ViewPager2 构建。以竖屏信息流播放同步到 NAS 的抖音视频为核心，登录时自动识别连接模式：推荐连接 **dysync-bridge** 中间层（Rust 服务，统一接口与本地索引），也可直连抖小云服务端（新旧版均兼容）。Web 界面保留为管理页，处理同步配置等低频功能。
 
-当前版本：**2.7.17**（versionCode 31）。
+当前版本：**2.7.18**（versionCode 32）。
 
 ## 功能
 
@@ -14,8 +14,8 @@
 - **封面兜底**：服务端封面缺失时本地抽帧生成并缓存（LRU 上限，设置页可清）
 - **下载与详情**：一键下载到系统 Download；详情可复制标题/ID、进博主页
 - **登录与安全**：服务器地址 + 账号密码登录，模式自动探测；token 经 Android Keystore 加密存储，旧版明文自动迁移；深链切换服务器需确认，媒体 token 只带给同源地址；调试日志自动脱敏，可复制/分享
-- **代理**：API、封面/头像、播放流与 WebView 共用同一 HTTP 代理配置；设置里改代理后回播放页自动刷新播放/图片客户端
-- **应用内更新**：设置里手动检查或每天静默检查一次 GitHub 最新正式版（API 限流/出口不通时走代理与直连双出口的网页重定向、加速镜像多路兜底，静默检查失败下次启动重试）；有新版自动并行测速多个 GitHub 加速镜像与直连、选最快线路下载，失败自动换线，校验完整后拉起系统安装器覆盖升级
+- **直连**：API、封面/头像、播放流与 WebView 全部直连服务器，不走任何代理（旧版代理设置升级后自动清除）；Android 17 连局域网地址时先申请系统「附近设备」局域网权限，未授予会被系统拦成连接超时
+- **应用内更新**：设置里手动检查或每天静默检查一次 GitHub 最新正式版（API 限流/出口不通时走直连网页重定向、加速镜像多路兜底，静默检查失败下次启动重试）；有新版自动并行测速多个 GitHub 加速镜像与直连、选最快线路下载，失败自动换线，校验完整后拉起系统安装器覆盖升级
 
 ## 连接方式
 
@@ -26,7 +26,7 @@
 
 ## 项目结构
 
-单模块 `:app`，网络与持久化手写（OkHttp + org.json），图片加载 Coil。主要文件：`MainActivity`（播放页组装）、`MainActivityPlayer`（双播放器控制）、`MainActivityFeed`（信息流加载/分类/搜索）、`MainActivityNav`（返回恢复）、`MainActivityDetail`（详情/博主弹层）、`FeedPlaybackState`（播放状态与预载策略）、`VideoQuality`（画面填充/画质诊断纯逻辑）、`FeedAdapter`（信息流）、`ApiClient`（API 门面，单例）+ 数据层按域拆分：`ApiTransport`（共享连接池/固定线程池/模式探测/媒体地址）、`AuthApi`（登录与会话）、`FeedApi`（信息流/分类/博主/详情）、`LegacyFeedApi`（旧版 paged 降级）、`ApiModels`/`SessionStore`/`ApiParser`/`MediaUrls`（模型/会话/解析/媒体地址纯逻辑）、`SecureToken`（token 加密）、`UpdateChecker`（应用内更新与加速线路测速）、`LoginActivity`、`AuthorsActivity`、`SettingsActivity`、`AppLogger`（脱敏日志）、`ProxyUtils`。
+单模块 `:app`，网络与持久化手写（OkHttp + org.json），图片加载 Coil。主要文件：`MainActivity`（播放页组装）、`MainActivityPlayer`（双播放器控制）、`MainActivityFeed`（信息流加载/分类/搜索）、`MainActivityNav`（返回恢复）、`MainActivityDetail`（详情/博主弹层）、`FeedPlaybackState`（播放状态与预载策略）、`VideoQuality`（画面填充/画质诊断纯逻辑）、`FeedAdapter`（信息流）、`ApiClient`（API 门面，单例）+ 数据层按域拆分：`ApiTransport`（共享连接池/固定线程池/模式探测/媒体地址）、`AuthApi`（登录与会话）、`FeedApi`（信息流/分类/博主/详情）、`LegacyFeedApi`（旧版 paged 降级）、`ApiModels`/`SessionStore`/`ApiParser`/`MediaUrls`（模型/会话/解析/媒体地址纯逻辑）、`SecureToken`（token 加密）、`UpdateChecker`（应用内更新与加速线路测速）、`LoginActivity`、`AuthorsActivity`、`SettingsActivity`、`AppLogger`（脱敏日志）、`ServerAddressUtils`。
 
 ## 环境与构建
 
@@ -45,5 +45,5 @@ GitHub Actions 在推送 `main` 时自动构建（文档改动不触发）：先
 ## 已知限制
 
 - 直连旧版服务端时收藏页签只含默认收藏夹、搜索只按标题，bridge 模式无此限制
-- 系统下载不走代理；WebView 的 blob 下载不支持
+- WebView 的 blob 下载不支持
 - 返回栈不持久化：进程被系统杀掉后冷启动只恢复顶层筛选、条目与播放进度，之前的博主/搜索/收藏夹层级不再逐层返回

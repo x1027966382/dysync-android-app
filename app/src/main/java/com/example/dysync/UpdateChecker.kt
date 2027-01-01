@@ -16,7 +16,6 @@ import androidx.preference.PreferenceManager
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -26,8 +25,8 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * 应用内更新：查 GitHub Releases latest（API 优先；未认证 API 限流
  * 60 次/小时/IP，共享出口下常回 403，单条重定向兜底同出口也可能不通，
- * 故兜底走多路：代理/直连双出口 × 网页重定向 HEAD/GET，再并行问加速
- * 镜像），有新版时自动测速选择最快的加速下载线路。
+ * 故兜底走多路：直连网页重定向 HEAD/GET，再并行问加速镜像），
+ * 有新版时自动测速选择最快的加速下载线路。
  *
  * 加速线路 = 公开 GitHub 代理镜像前缀 + 官方直连，并行发 Range 探活请求
  * 按响应耗时排序，下载从最快一条开始、失败自动换下一条。镜像只是转发
@@ -111,14 +110,6 @@ object UpdateChecker {
         if (lastCheckAt <= 0L) return true
         return now - lastCheckAt >= SILENT_INTERVAL_MS
     }
-
-    /**
-     * 检查更新的出口顺序：配了代理先走代理、再直连兜底——API 限流按
-     * 出口 IP 计，代理出口被限流时直连可能是另一个 IP，反之亦然。
-     * 没配代理时共享客户端本身就是直连，只查一遍不重复。
-     */
-    fun routeLabels(proxyUsable: Boolean): List<String> =
-        if (proxyUsable) listOf("代理", "直连") else listOf("直连")
 
     /** 镜像查最新版的两个地址：API（有说明/资产链接）与 latest 页重定向 */
     fun mirrorCheckUrls(prefix: String): List<String> =
@@ -232,8 +223,8 @@ object UpdateChecker {
 
     /**
      * 同步检查更新，多路兜底任一成功即返回：
-     * 每个出口（代理/直连）依次试 API（有更新说明和真实资产链接）、
-     * 网页重定向 HEAD、重定向 GET（个别代理拦 HEAD）；全失败再并行
+     * 直连依次试 API（有更新说明和真实资产链接）、网页重定向 HEAD、
+     * 重定向 GET；全失败再并行
      * 问加速镜像。单条请求限时 10 秒，避免多路串行等太久。
      */
     fun check(context: Context): Outcome {
@@ -255,19 +246,12 @@ object UpdateChecker {
         return Outcome.Failed(failureReason(reasons))
     }
 
-    /** 出口客户端：共享客户端尊重代理配置；直连兜底显式绕开代理换出口 IP */
-    private fun clients(context: Context): List<Pair<String, OkHttpClient>> {
-        val shared = ApiClient.buildClient(context)
-        val proxyUsable = ProxyUtils.getProxyConfig(context).isUsable
-        return routeLabels(proxyUsable).map { label ->
-            val base = if (label == "直连" && proxyUsable) {
-                shared.newBuilder().proxy(Proxy.NO_PROXY)
-            } else {
-                shared.newBuilder()
-            }
-            label to base.callTimeout(10, TimeUnit.SECONDS).build()
-        }
-    }
+    /** 直连客户端（共享客户端已显式 NO_PROXY），单条请求限时 10 秒。 */
+    private fun clients(context: Context): List<Pair<String, OkHttpClient>> =
+        listOf(
+            "直连" to ApiClient.buildClient(context).newBuilder()
+                .callTimeout(10, TimeUnit.SECONDS).build()
+        )
 
     private fun checkViaApi(
         context: Context,

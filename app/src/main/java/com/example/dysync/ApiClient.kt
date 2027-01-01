@@ -9,7 +9,7 @@ import java.util.concurrent.ExecutorService
  * 内部按域分工——[ApiTransport] 传输底座（共享连接池/线程池/模式探测/媒体地址）、
  * [AuthApi] 登录与会话、[FeedApi] 信息流/分类/博主/详情、
  * [LegacyFeedApi] 旧版 paged 降级；模型/会话/解析见 ApiModels/SessionStore/ApiParser/MediaUrls。
- * 所有请求走同一个 OkHttpClient，代理开启时与 WebView 一样走 HTTP 代理，播放流也复用它。
+ * 所有请求走同一个直连 OkHttpClient，播放流也复用它。
  * 回调在后台线程触发，调用方负责切回主线程。
  *
  * 兼容旧版服务端：新版 feed 系列接口不存在时（返回 SPA 网页），
@@ -34,10 +34,7 @@ class ApiClient private constructor(context: Context) {
 
     val isBridge: Boolean get() = transport.isBridge
 
-    /**
-     * 每次取当前共享客户端：设置里改代理后立刻走新代理，
-     * 不再握构造时的旧客户端（见 ApiTransport）。
-     */
+    /** 共享直连客户端（见 ApiTransport）。 */
     val httpClient: OkHttpClient get() = transport.httpClient
 
     companion object {
@@ -59,10 +56,7 @@ class ApiClient private constructor(context: Context) {
             }
         }
 
-        /** 当前代理配置标识，播放页据此检测代理变更并刷新播放器/图片客户端。 */
-        fun proxyKey(context: Context): String = ApiTransport.proxyKey(context)
-
-        /** 共享 OkHttpClient；代理配置变更时重建并关闭旧连接池/调度器。 */
+        /** 共享直连 OkHttpClient。 */
         fun buildClient(context: Context): OkHttpClient = ApiTransport.buildClient(context)
     }
 

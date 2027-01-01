@@ -30,7 +30,6 @@ import androidx.preference.PreferenceManager
 // ---------- 播放器 ----------
 
 internal fun MainActivity.initPlayers() {
-    playersProxyKey = ApiClient.proxyKey(this)
     val dataSourceFactory = OkHttpDataSource.Factory(api.httpClient)
         .setUserAgent(AppUserAgent.of(this))
     players = (0..1).map {

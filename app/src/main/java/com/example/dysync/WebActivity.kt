@@ -14,7 +14,6 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.os.Environment
-import android.util.Log
 import android.view.ContextMenu
 import android.view.Menu
 import android.view.MenuItem
@@ -39,16 +38,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.ProxyConfig as WebkitProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
 import com.example.dysync.databinding.ActivityMainBinding
 
 class WebActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private var proxyConfig: ProxyUtils.ProxyConfig = ProxyUtils.ProxyConfig()
-    private var targetUrl: String = ProxyUtils.DEFAULT_TARGET_URL
+    private var targetUrl: String = ServerAddressUtils.DEFAULT_TARGET_URL
     /** 本次启动由 Intent（Scheme 唤起等）指定的地址，优先于设置里的目标地址。 */
     private var sessionTargetUrl: String? = null
     private var lastUrl: String = ""
@@ -73,6 +68,20 @@ class WebActivity : AppCompatActivity() {
             callback.onReceiveValue(uris)
         }
 
+    private var pendingLocalUrl: String? = null
+    private val localPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val url = pendingLocalUrl
+            pendingLocalUrl = null
+            AppLogger.i(TAG, "局域网权限申请结果 granted=$granted")
+            if (granted && url != null) {
+                hideError()
+                binding.webView.loadUrl(url)
+            } else if (!granted) {
+                showError("未允许「附近设备」权限，局域网地址会被系统拦掉（表现为连接超时）")
+            }
+        }
+
     private val webPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
             val request = pendingPermissionRequest
@@ -91,9 +100,8 @@ class WebActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        proxyConfig = ProxyUtils.getProxyConfig(this)
         sessionTargetUrl = targetUrlFromIntent(intent)
-        targetUrl = sessionTargetUrl ?: proxyConfig.targetUrl
+        targetUrl = sessionTargetUrl ?: SessionStore.baseUrl(this)
         lastUrl = targetUrl
 
         setupToolbar()
@@ -103,8 +111,8 @@ class WebActivity : AppCompatActivity() {
         setupBackPressed()
 
         val restored = savedInstanceState?.let { binding.webView.restoreState(it) }
-        applyProxyConfig(proxyConfig) {
-            if (restored == null) loadUrl(targetUrl)
+        if (restored == null || LocalNetworkPermission.needsRequest(this, targetUrl)) {
+            loadUrl(targetUrl)
         }
     }
 
@@ -120,13 +128,12 @@ class WebActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         binding.webView.onResume()
-        // 从设置页返回时重新读取配置；有变化才重新应用代理并加载，
-        // 这样改目标地址/代理开关能立刻生效。
-        val newConfig = ProxyUtils.getProxyConfig(this)
-        if (newConfig != proxyConfig) {
-            proxyConfig = newConfig
-            targetUrl = sessionTargetUrl ?: newConfig.targetUrl
-            applyProxyConfig(newConfig) { loadUrl(targetUrl) }
+        // 从设置页返回时重新读取服务器地址；有变化才重新加载，
+        // 这样改目标地址能立刻生效。
+        val newTargetUrl = sessionTargetUrl ?: SessionStore.baseUrl(this)
+        if (newTargetUrl != targetUrl) {
+            targetUrl = newTargetUrl
+            loadUrl(targetUrl)
         }
     }
 
@@ -153,43 +160,9 @@ class WebActivity : AppCompatActivity() {
     private fun targetUrlFromIntent(intent: Intent?): String? {
         intent ?: return null
         intent.getStringExtra(EXTRA_TARGET_URL)?.let {
-            return ProxyUtils.dysyncUriToHttp(it) ?: ProxyUtils.normalizeTargetUrl(it)
+            return ServerAddressUtils.dysyncUriToHttp(it) ?: ServerAddressUtils.normalizeTargetUrl(it)
         }
-        return intent.data?.toString()?.let { ProxyUtils.dysyncUriToHttp(it) }
-    }
-
-    /**
-     * 通过 ProxyController 把 HTTP 代理应用到整个 WebView。
-     * 旧实现用 shouldInterceptRequest 手动转发同源请求：拿不到 POST
-     * body/请求头/Cookie、每个请求发两遍、响应全量读进内存，登录、
-     * 上传、视频流都会坏。ProxyController 是官方做法，全部请求
-     * （含 WebSocket）统一走代理。
-     */
-    private fun applyProxyConfig(config: ProxyUtils.ProxyConfig, onDone: () -> Unit) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            if (config.enabled) {
-                Toast.makeText(this, "当前设备 WebView 不支持代理，将直连", Toast.LENGTH_LONG).show()
-            }
-            onDone()
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(this)
-        val controller = ProxyController.getInstance()
-        if (config.isUsable) {
-            val webkitConfig = WebkitProxyConfig.Builder()
-                .addProxyRule("${config.host}:${config.port}")
-                .addBypassRule("localhost")
-                .build()
-            controller.setProxyOverride(webkitConfig, executor) {
-                Log.d(TAG, "Proxy applied: ${config.host}:${config.port}")
-                onDone()
-            }
-        } else {
-            if (config.enabled) {
-                Toast.makeText(this, "代理地址或端口不合法，将直连", Toast.LENGTH_LONG).show()
-            }
-            controller.clearProxyOverride(executor) { onDone() }
-        }
+        return intent.data?.toString()?.let { ServerAddressUtils.dysyncUriToHttp(it) }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -228,7 +201,7 @@ class WebActivity : AppCompatActivity() {
                 val scheme = request.url.scheme?.lowercase()
                 return when (scheme) {
                     "http", "https" -> {
-                        if (ProxyUtils.isSameHost(url, targetUrl)) {
+                        if (ServerAddressUtils.isSameHost(url, targetUrl)) {
                             lastUrl = url
                             false
                         } else {
@@ -287,7 +260,7 @@ class WebActivity : AppCompatActivity() {
             ) {
                 // NAS 常用自签名证书：只对目标主机弹框让用户决定，其余直接取消。
                 val url = error?.url ?: ""
-                if (!ProxyUtils.isSameHost(url, targetUrl)) {
+                if (!ServerAddressUtils.isSameHost(url, targetUrl)) {
                     handler?.cancel()
                     return
                 }
@@ -363,7 +336,7 @@ class WebActivity : AppCompatActivity() {
                     it == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
                         it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
                 }
-                if (!ProxyUtils.isSameHost(origin, targetUrl) || wanted.isEmpty()) {
+                if (!ServerAddressUtils.isSameHost(origin, targetUrl) || wanted.isEmpty()) {
                     request.deny()
                     return
                 }
@@ -427,7 +400,7 @@ class WebActivity : AppCompatActivity() {
         dm.enqueue(request)
         Toast.makeText(
             this,
-            if (proxyConfig.isUsable) "开始下载（系统下载不走代理，外网可能失败）" else "开始下载…",
+            "开始下载…",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -475,11 +448,7 @@ class WebActivity : AppCompatActivity() {
             append("\n\n请检查：\n")
             append("• NAS 是否在线\n")
             append("• 目标地址是否正确：$targetUrl\n")
-            append(
-                "• 代理是否可用：" +
-                    if (proxyConfig.enabled) "${proxyConfig.host}:${proxyConfig.port}" else "未启用"
-            )
-            append("\n• 是否与 NAS 同一局域网，或已配置穿透/代理")
+            append("• 是否与 NAS 同一局域网")
         }
         binding.errorContainer.visibility = View.VISIBLE
     }
@@ -504,6 +473,12 @@ class WebActivity : AppCompatActivity() {
     }
 
     private fun loadUrl(url: String) {
+        // WebView 同样受 Android 17 局域网权限约束，未授予先申请再加载
+        if (LocalNetworkPermission.needsRequest(this, url)) {
+            pendingLocalUrl = url
+            localPermissionLauncher.launch(LocalNetworkPermission.PERMISSION)
+            return
+        }
         hideError()
         binding.webView.loadUrl(url)
     }

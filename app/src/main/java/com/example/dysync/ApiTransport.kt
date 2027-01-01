@@ -8,6 +8,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -28,50 +29,30 @@ internal class ApiTransport(context: Context) {
 
     val isBridge: Boolean get() = mode == ServerMode.BRIDGE
 
-    /**
-     * 每次取当前共享客户端：设置里改代理后 buildClient 按新配置重建，
-     * API/探活立刻走新代理，不再握构造时的旧客户端。
-     * 播放器 DataSource 在 initPlayers 时捕获实例，靠 MainActivity.onResume
-     * 检测代理变化 recreate 刷新；Coil 同理在 recreate 前换新 ImageLoader。
-     */
+    /** 共享直连客户端：API、播放流、封面/头像共用一个连接池。 */
     val httpClient: OkHttpClient get() = buildClient(appContext)
 
     companion object {
         @Volatile private var sharedClient: OkHttpClient? = null
-        @Volatile private var sharedProxyKey: String? = null
 
         /** 全仓共用固定线程池：分页/预载/探活并发有上限，不再每请求裸 Thread。 */
         val executor = Executors.newFixedThreadPool(4) { r ->
             Thread(r, "dysync-api").apply { isDaemon = true }
         }
 
-
-        /** 当前代理配置标识，播放页据此检测代理变更并刷新播放器/图片客户端。 */
-        fun proxyKey(context: Context): String =
-            ProxyUtils.proxyKey(ProxyUtils.getProxyConfig(context))
-
-        /** 共享 OkHttpClient；代理配置变更时重建并关闭旧连接池/调度器。 */
+        /**
+         * 共享 OkHttpClient，显式直连（NO_PROXY）：OkHttp 默认走系统
+         * ProxySelector，系统/Wi-Fi 残留代理会劫走 NAS 局域网请求。
+         */
         fun buildClient(context: Context): OkHttpClient {
-            val config = ProxyUtils.getProxyConfig(context)
-            val key = ProxyUtils.proxyKey(config)
-            sharedClient?.takeIf { sharedProxyKey == key }?.let { return it }
+            sharedClient?.let { return it }
             return synchronized(this) {
-                sharedClient?.takeIf { sharedProxyKey == key } ?: run {
-                    val builder = OkHttpClient.Builder()
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .readTimeout(30, TimeUnit.SECONDS)
-                    ProxyUtils.createProxy(config)?.let { builder.proxy(it) }
-                    val old = sharedClient
-                    builder.build().also {
-                        sharedClient = it; sharedProxyKey = key
-                        // 旧客户端不再发新请求：关调度器并淘汰空闲连接，
-                        // 避免频繁改代理累积连接池与线程。
-                        old?.let { c ->
-                            c.dispatcher.executorService.shutdown()
-                            c.connectionPool.evictAll()
-                        }
-                    }
-                }
+                sharedClient ?: OkHttpClient.Builder()
+                    .proxy(Proxy.NO_PROXY)
+                    .connectTimeout(10, TimeUnit.SECONDS)
+                    .readTimeout(30, TimeUnit.SECONDS)
+                    .build()
+                    .also { sharedClient = it }
             }
         }
 

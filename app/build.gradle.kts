@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.dysync"
         minSdk = 24
         targetSdk = 37
-        versionCode = 31
-        versionName = "2.7.17"
+        versionCode = 32
+        versionName = "2.7.18"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -77,7 +77,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.fragment:fragment-ktx:1.8.0")
     implementation("androidx.preference:preference-ktx:1.2.1")
-    // WebView ProxyController（官方代理 API）
+    // WebView：仅用于清除旧版残留的代理覆盖（代理功能已移除）
     implementation("androidx.webkit:webkit:1.11.0")
 
     // 原生播放器：Media3 ExoPlayer + ViewPager2 竖屏信息流

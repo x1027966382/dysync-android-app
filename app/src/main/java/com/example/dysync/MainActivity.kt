@@ -20,6 +20,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.HorizontalScrollView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -27,7 +28,6 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.viewpager2.widget.ViewPager2
 import androidx.preference.PreferenceManager
-import coil.Coil
 import com.google.android.material.tabs.TabLayout
 import kotlin.random.Random
 
@@ -113,8 +113,6 @@ class MainActivity : AppCompatActivity(), FeedActions {
     /** 进程恢复待定位条目与进度（冷启动恢复上次位置，见 MainActivityNav）。 */
     internal var pendingRestoreVideoId: String? = null
     internal var pendingRestoreProgressMs = 0L
-    /** initPlayers 时的代理标识；onResume 发现变了就刷新播放器/图片客户端。 */
-    internal var playersProxyKey: String? = null
     /** 待执行的延迟预载，快速连刷/拖动时取消，避免与当前条抢带宽。 */
     internal var preloadRunnable: Runnable? = null
     /** 返回导航快照栈：进博主/搜索/收藏夹前压栈，返回原地恢复。 */
@@ -179,6 +177,23 @@ class MainActivity : AppCompatActivity(), FeedActions {
             handler.postDelayed(this, 250)
         }
     }
+
+    private val localPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            AppLogger.i("App", "局域网权限申请结果 granted=$granted")
+            if (granted) {
+                reloadFeed(keepPendingStart = true)
+                loadSummary()
+                loadCategories()
+            } else {
+                showState(
+                    loading = false,
+                    message = "未允许「附近设备」权限，局域网服务器会被系统拦掉（表现为连接超时）\n" +
+                        "请在系统设置里允许本应用的附近设备权限后重试",
+                    retry = true
+                )
+            }
+        }
 
     internal val currentPlayer: ExoPlayer get() = players[currentPlayerIndex]
     internal val preloadPlayer: ExoPlayer get() = players[1 - currentPlayerIndex]
@@ -292,7 +307,13 @@ class MainActivity : AppCompatActivity(), FeedActions {
         findViewById<View>(R.id.settingsButton).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        stateRetry.setOnClickListener { reloadFeed() }
+        stateRetry.setOnClickListener {
+            if (LocalNetworkPermission.needsRequest(this, SessionStore.baseUrl(this))) {
+                localPermissionLauncher.launch(LocalNetworkPermission.PERMISSION)
+            } else {
+                reloadFeed()
+            }
+        }
 
         // 从博主页点进来的作者信息流（可能带点选的视频 id）
         fromAuthors = intent.getBooleanExtra(EXTRA_FROM_AUTHORS, false)
@@ -318,9 +339,16 @@ class MainActivity : AppCompatActivity(), FeedActions {
         // 启动并行：先用本地缓存立刻显示风格 chips，feed 先行出画面，
         // summary/categories 后台并行刷新（各自独立线程），谁慢都不挡首屏。
         showCachedCategories()
-        reloadFeed(keepPendingStart = true)
-        loadSummary()
-        loadCategories()
+        // Android 17 局域网权限：未授予时先申请，授予后再加载，
+        // 否则首屏请求全被系统拦成超时，看起来像服务器连不上
+        if (LocalNetworkPermission.needsRequest(this, SessionStore.baseUrl(this))) {
+            showState(loading = true, message = "需要允许「附近设备」权限才能连局域网服务器…")
+            localPermissionLauncher.launch(LocalNetworkPermission.PERMISSION)
+        } else {
+            reloadFeed(keepPendingStart = true)
+            loadSummary()
+            loadCategories()
+        }
         setupBackPressed()
         // 静默检查更新：每天最多一次，有新版才弹窗（设置里可关）
         UpdateUi.maybeSilentCheck(this)
@@ -348,7 +376,7 @@ class MainActivity : AppCompatActivity(), FeedActions {
      */
     private fun handleSchemeIntent(intent: Intent?): Unit? {
         val data = intent?.data ?: return null
-        val http = ProxyUtils.dysyncUriToHttp(data.toString()) ?: return null
+        val http = ServerAddressUtils.dysyncUriToHttp(data.toString()) ?: return null
         val uri = Uri.parse(http)
         val origin = "${uri.scheme}://${uri.authority}"
         val path = uri.path.orEmpty()
@@ -535,16 +563,6 @@ class MainActivity : AppCompatActivity(), FeedActions {
         super.onResume()
         if (::api.isInitialized && api.baseUrl != SessionStore.baseUrl(this)) {
             // 设置里改了服务器地址，重启播放页重新登录校验
-            recreate()
-            return
-        }
-        if (::api.isInitialized && players.isNotEmpty() &&
-            playersProxyKey != ApiClient.proxyKey(this)
-        ) {
-            // 设置里改了代理：播放器 DataSource 与 Coil 都捕获了旧 OkHttpClient，
-            // 换新 ImageLoader 后重启播放页，initPlayers 会用新客户端重建。
-            AppLogger.i("Proxy", "代理已变更，刷新播放/图片客户端")
-            Coil.setImageLoader((application as DysyncApplication).newImageLoader())
             recreate()
             return
         }

@@ -134,12 +134,6 @@ class UpdateCheckerTest {
     }
 
     @Test
-    fun routeLabelsProxyThenDirect() {
-        assertEquals(listOf("代理", "直连"), UpdateChecker.routeLabels(true))
-        assertEquals(listOf("直连"), UpdateChecker.routeLabels(false))
-    }
-
-    @Test
     fun mirrorCheckUrlsApiThenPage() {
         val urls = UpdateChecker.mirrorCheckUrls("https://gh-proxy.com/")
         assertEquals(
